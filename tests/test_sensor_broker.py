@@ -92,15 +92,15 @@ def test_names_view_keeps_only_the_syscall_name():
     }
 
     assert broker.names_view(payload) == {"syscall": "execve"}
-    units = {88: "ssh.service"}
+    paths = {88: "system.slice/ssh.service"}
     asked = []
 
-    def unit_of(cgroup_id, pid):
+    def path_of(cgroup_id, pid):
         asked.append((cgroup_id, pid))
-        return units.get(cgroup_id)
+        return paths.get(cgroup_id)
 
-    assert broker.names_view(payload, unit_of) == {"syscall": "execve", "unit": "ssh.service"}
-    assert broker.names_view({**payload, "cgroup_id": 89}, unit_of) == {"syscall": "execve"}
+    assert broker.names_view(payload, path_of) == {"syscall": "execve", "unit": "ssh.service"}
+    assert broker.names_view({**payload, "cgroup_id": 89}, path_of) == {"syscall": "execve"}
     assert asked == [(88, 42), (89, 42)]
 
 
@@ -112,7 +112,9 @@ def test_public_unit_folds_like_the_ml_context_and_hides_sessions():
     sys.modules[spec.name] = markov
     spec.loader.exec_module(markov)
     for path in ("system.slice/nginx.service", "system.slice/system-ssh.slice/ssh@12-10.0.0.5:22-1.2.3.4:5.service",
-                 "init.scope", "system.slice/kernel-ai-crypto-exerciser.service", "", "system.slice/cron.service"):
+                 "init.scope", "system.slice/kernel-ai-crypto-exerciser.service", "", "system.slice/cron.service",
+                 "system.slice/snap.certbot.certbot-3f2a9c1e-4b5d-4e6f-8a7b-9c0d1e2f3a4b.scope",
+                 "system.slice/docker-4a4cf6836e9d86948aadf8aeb5b2d23c25a22005326bd197447f41b49acf6d89.scope"):
         assert broker.public_unit(path) == markov.unit_context(path).removeprefix("unit:")
     assert broker.public_unit("user.slice/user-1000.slice/session-41.scope") == "user.slice"
     assert broker.public_unit("user.slice/user-1000.slice/user@1000.service/app.slice/app-cursor-2505.scope") == "user.slice"
@@ -126,70 +128,69 @@ def test_names_view_rejects_anything_but_a_syscall_identifier():
     assert broker.names_view({"schema": "kernel.event/v1", "kind": "network_packet"}) is None
 
 
-def _profile(tmp_path, ngrams, n=3):
-    path = tmp_path / "stide_latest.joblib"
-    with open(path, "wb") as handle:
-        pickle.dump({"ngrams": set(ngrams), "n": n, "meta": {"stage": 4}}, handle, protocol=4)
+EXERCISER = "system.slice/kernel-ai-crypto-exerciser.service"
+
+
+def _artifact(tmp_path, *, threshold=4.0, name="markov_latest.joblib"):
+    """A port-token artifact with unit context, as train_markov writes it, plus the threshold."""
+    from kernel_ai.ml.sequence_deep.markov import MarkovScorer
+
+    meta = {"stage": 8, "tokens": "port", "context": "unit"}
+    if threshold is not None:
+        meta["threshold"] = threshold
+    m = MarkovScorer(meta=meta)
+    usual = ["bind:alg", "accept4"] * 200
+    for a, b in zip(usual, usual[1:]):
+        m.observe_pair(a, b, context="unit:kernel-ai-crypto-exerciser.service")
+    path = tmp_path / name
+    path.write_bytes(pickle.dumps({"encoder": {"token_to_id": {}}, "markov": m.state_dict()}, protocol=4))
     return path
 
 
-def test_load_profile_reads_what_joblib_writes_without_joblib(tmp_path):
-    joblib = pytest.importorskip("joblib")
-    path = tmp_path / "stide_latest.joblib"
-    joblib.dump({"ngrams": {"bind|accept|clone"}, "n": 3, "meta": {"stage": 4, "min_count": 3}}, path)
-
-    assert broker.load_profile(path) == (frozenset({"bind|accept|clone"}), 3)
-
-
-def test_load_profile_refuses_anything_that_names_a_class(tmp_path):
-    path = tmp_path / "stide_latest.joblib"
-    path.write_bytes(pickle.dumps({"ngrams": Counter({"a|b|c": 1}), "n": 3}))
-
-    assert broker.load_profile(path) is None
-    assert broker.load_profile(tmp_path / "missing.joblib") is None
+def _calls(pid=42):
+    base = {"schema": "kernel.event/v1", "kind": "syscall_span", "pid": pid, "cgroup_id": 88, "comm": "python3"}
+    spans = [{"name": "bind", "sockaddr": {"family": "38"}}, {"name": "accept4"}] * 20
+    spans += [{"name": "connect", "local_port": 50000 + i,
+               "sockaddr": {"family": "inet", "addr": "127.0.0.1", "port": 40000 + i}} for i in range(70)]
+    return [{**base, "syscall": span} for span in spans]
 
 
-def test_mutations_mark_an_ngram_the_profile_lacks_per_process(tmp_path):
-    marks = broker.Mutations(str(_profile(tmp_path, {"bind|accept|clone", "accept|clone|execve"})))
-    calls = [(7, "bind"), (8, "execve"), (7, "accept"), (7, "clone"), (8, "execve"), (7, "execve"), (7, "setuid")]
+def test_stage8_marks_the_one_call_whose_window_rises_over_the_threshold(tmp_path):
+    stage8 = broker.Stage8(str(_artifact(tmp_path)))
+    out = [broker.names_view(call, lambda cid, pid: EXERCISER, stage8) for call in _calls()]
 
-    assert [marks.observe(pid, name) for pid, name in calls] == [None] * 6 + [["clone", "execve", "setuid"]]
-    assert marks.observe(0, "execve") is None
-
-
-def test_mutations_forget_the_least_recent_process_beyond_the_bound(tmp_path):
-    marks = broker.Mutations(str(_profile(tmp_path, set())), max_strands=2)
-    for pid in (1, 2, 1, 3):
-        marks.observe(pid, "bind")
-
-    assert list(marks.strands) == [1, 3]
+    marked = [e for e in out if e.get("novel")]
+    assert len(marked) == 1
+    assert marked[0]["ngram"] and all(broker._SYSCALL_NAME.fullmatch(n) for n in marked[0]["ngram"])
+    assert out[0]["bits"] is None and all(isinstance(e["bits"], float) for e in out[1:])
+    # the port that made the calls unlikely never reaches the snapshot
+    assert not any(set(e) - {"syscall", "unit", "bits", "novel", "ngram", "hop"} for e in out)
+    assert stage8.description == "stage8 markov, port tokens, by unit, threshold 4"
 
 
-def test_mutations_follow_a_rebuilt_profile_and_mark_nothing_without_one(tmp_path):
-    path = _profile(tmp_path, set())
-    marks = broker.Mutations(str(path))
-    _profile(tmp_path, {"a|b|c"})
+def test_stage8_marks_nothing_without_a_calibrated_artifact(tmp_path):
+    for stage8 in (broker.Stage8(str(_artifact(tmp_path, threshold=None))),
+                   broker.Stage8(str(tmp_path / "missing.joblib"))):
+        out = [broker.names_view(call, lambda cid, pid: EXERCISER, stage8) for call in _calls()]
+        assert stage8.judge is None
+        assert all(set(e) <= {"syscall", "unit", "hop"} for e in out)
+
+
+def test_stage8_refuses_an_artifact_that_names_a_class(tmp_path):
+    path = tmp_path / "markov_latest.joblib"
+    path.write_bytes(pickle.dumps({"markov": Counter({"a": 1})}))
+    assert broker.Stage8(str(path)).judge is None
+
+
+def test_stage8_follows_a_replaced_artifact(tmp_path):
+    path = _artifact(tmp_path, threshold=None)
+    stage8 = broker.Stage8(str(path))
+    assert stage8.judge is None
+    _artifact(tmp_path, threshold=5.0)
     os.utime(path, (1, 1))
-    marks.refresh()
-    assert [marks.observe(1, name) for name in ("a", "b", "c")] == [None, None, None]
-
-    path.unlink()
-    marks.refresh()
-    assert [marks.observe(1, name) for name in ("x", "y", "z")] == [None, None, None]
-
-
-def test_names_view_marks_a_mutation_with_names_and_no_pid(tmp_path):
-    marks = broker.Mutations(str(_profile(tmp_path, set())))
-    base = {"schema": "kernel.event/v1", "kind": "syscall_span", "pid": 42, "cgroup_id": 88}
-
-    out = [broker.names_view({**base, "syscall": {"name": name}}, mutations=marks)
-           for name in ("connect", "clone", "execve")]
-
-    assert out == [
-        {"syscall": "connect"},
-        {"syscall": "clone"},
-        {"syscall": "execve", "novel": True, "ngram": ["connect", "clone", "execve"]},
-    ]
+    stage8.refresh()
+    assert stage8.judge is not None and stage8.judge.threshold == 5.0
+    assert broker.names_view({**_calls()[0], "pid": 0}, stage8=stage8) == {"syscall": "bind"}
 
 
 def test_lanes_keep_a_process_on_one_number_within_its_unit():
@@ -214,12 +215,12 @@ def test_names_view_gives_a_lane_and_no_pid(tmp_path):
     lanes = broker.Lanes()
     base = {"schema": "kernel.event/v1", "kind": "syscall_span", "cgroup_id": 88, "syscall": {"name": "accept4"}}
 
-    def unit_of(cgroup_id, pid):
-        return "nginx.service"
+    def path_of(cgroup_id, pid):
+        return "system.slice/nginx.service"
 
-    out = [broker.names_view({**base, "pid": pid}, unit_of, lanes=lanes) for pid in (900, 901, 900)]
+    out = [broker.names_view({**base, "pid": pid}, path_of, lanes=lanes) for pid in (900, 901, 900)]
     assert out == [{"syscall": "accept4", "unit": "nginx.service", "lane": lane} for lane in (0, 1, 0)]
-    assert broker.names_view({**base, "pid": 0}, unit_of, lanes=lanes) == {"syscall": "accept4", "unit": "nginx.service"}
+    assert broker.names_view({**base, "pid": 0}, path_of, lanes=lanes) == {"syscall": "accept4", "unit": "nginx.service"}
 
 
 def test_names_view_pairs_a_loopback_hop_by_its_port():
@@ -265,24 +266,26 @@ def test_names_only_snapshot_lists_lanes_and_mutations(tmp_path, monkeypatch):
     output = tmp_path / "security-names.json"
     monkeypatch.setattr(broker, "OUT_PATH", str(output))
     monkeypatch.setattr(broker, "NAMES_ONLY", True)
-    marks = broker.Mutations(str(_profile(tmp_path, {"a|b|c"})))
+    stage8 = broker.Stage8(str(_artifact(tmp_path)))
 
-    broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, mutations=marks, lanes=broker.Lanes())
+    broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, stage8=stage8, lanes=broker.Lanes())
 
-    assert json.loads(output.read_text())["sources"]["fields"] == "names, units, hops, clients, lanes, mutations"
+    assert json.loads(output.read_text())["sources"]["fields"] == "names, units, hops, clients, lanes, bits, mutations"
 
 
-def test_names_only_snapshot_names_the_profile_it_marks_with(tmp_path, monkeypatch):
+def test_names_only_snapshot_names_the_judge_it_marks_with(tmp_path, monkeypatch):
     output = tmp_path / "security-names.json"
     monkeypatch.setattr(broker, "OUT_PATH", str(output))
     monkeypatch.setattr(broker, "NAMES_ONLY", True)
-    marks = broker.Mutations(str(_profile(tmp_path, {"a|b|c", "b|c|d"})))
 
-    broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, mutations=marks)
-
+    broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, stage8=broker.Stage8(str(_artifact(tmp_path))))
     sources = json.loads(output.read_text())["sources"]
-    assert sources["fields"] == "names, units, hops, clients, mutations"
-    assert sources["mutations"] == "stide n=3, 2 n-grams"
+    assert sources["fields"] == "names, units, hops, clients, bits, mutations"
+    assert sources["mutations"] == "stage8 markov, port tokens, by unit, threshold 4"
+
+    uncalibrated = broker.Stage8(str(_artifact(tmp_path, threshold=None, name="old.joblib")))
+    broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, stage8=uncalibrated)
+    assert json.loads(output.read_text())["sources"]["fields"] == "names, units, hops, clients"
 
 
 def test_names_only_snapshot_does_not_claim_wakeup_correlation(tmp_path, monkeypatch):
@@ -492,3 +495,37 @@ def test_poll_alerts_delivers_nothing_when_the_app_is_down(tmp_path, monkeypatch
     broker.poll_alerts(immune, f"http://127.0.0.1:{port}/api/siem-alerts", stop)
 
     assert immune.inbox is None
+
+
+def test_tape_keeps_a_minute_whole_and_only_the_public_fields(tmp_path):
+    import gzip
+
+    tape = broker.Tape(str(tmp_path))
+    t0 = 1795082400.0  # 2026-11-19 10:00:00 UTC
+    event = {"seq": 1, "syscall": "connect", "unit": "nginx.service", "lane": 2, "hop": 41000, "client": 52000}
+    tape.write(event, t0 + 5)
+    tape.write({"seq": 2, "syscall": "execve", "unit": "nginx.service", "bits": 11.2, "novel": True,
+                "ngram": ["clone", "execve"]}, t0 + 59)
+    day = tmp_path / "2026-11-19"
+    # the minute in progress is not there yet
+    assert [p.name for p in day.iterdir() if not p.name.startswith(".")] == []
+    tape.tick(t0 + 61)
+    with gzip.open(day / "1000.jsonl.gz", "rt") as fh:
+        rows = [json.loads(line) for line in fh]
+    assert rows == [
+        {"t": t0 + 5, "seq": 1, "syscall": "connect", "unit": "nginx.service", "lane": 2},
+        {"t": t0 + 59, "seq": 2, "syscall": "execve", "unit": "nginx.service", "bits": 11.2, "novel": True,
+         "ngram": ["clone", "execve"]},
+    ]
+    assert oct((day / "1000.jsonl.gz").stat().st_mode & 0o777) == "0o644"
+
+
+def test_tape_forgets_minutes_past_the_keep(tmp_path):
+    tape = broker.Tape(str(tmp_path), keep_s=3600)
+    now = time.time()
+    tape.write({"seq": 1, "syscall": "bind"}, now - 7200)
+    tape.tick(now - 7140)
+    old = next((tmp_path).rglob("*.jsonl.gz"))
+    os.utime(old, (now - 7140, now - 7140))
+    tape.prune(now)
+    assert list(tmp_path.rglob("*.jsonl.gz")) == []

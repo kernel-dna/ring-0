@@ -98,7 +98,8 @@ def test_unit_names_fold_like_the_ml_context():
     from kdna import _markov
 
     for path in ("system.slice/nginx.service", "system.slice/system-ssh.slice/ssh@12-10.0.0.5:22-1.2.3.4:5.service",
-                 "user.slice/user-1000.slice/session-41.scope", "init.scope", ""):
+                 "user.slice/user-1000.slice/session-41.scope", "init.scope", "",
+                 "system.slice/snap.certbot.certbot-3f2a9c1e-4b5d-4e6f-8a7b-9c0d1e2f3a4b.scope"):
         assert kdna.unit_name(path) == _markov.unit_context(path).removeprefix("unit:")
     assert kdna.unit_name(None) is None
 

@@ -156,6 +156,28 @@ def test_security_stream_passes_only_a_small_integer_lane(tmp_path, monkeypatch)
     assert out["source"]["fields"] == "names, units, lanes, mutations"
 
 
+def test_security_stream_passes_stage8_bits_and_names_its_judge(tmp_path, monkeypatch):
+    path = _security_snapshot(
+        tmp_path,
+        monkeypatch,
+        [{"seq": i + 1, "syscall": "connect", "bits": bits}
+         for i, bits in enumerate([0.0, 7.26, 40.0, 40.5, -1, True, "3", None])],
+    )
+    payload = json.loads(path.read_text())
+    payload["sources"] = {"fields": "names, units, lanes, bits, mutations",
+                          "mutations": "stage8 markov, port tokens, by unit, threshold 5"}
+    path.write_text(json.dumps(payload))
+
+    out = svc.get_kernel_events(stream="security")
+
+    assert [e.get("bits", "-") for e in out["events"]] == [0.0, 7.3, 40.0, "-", "-", "-", "-", None]
+    assert out["source"]["fields"] == "names, units, lanes, bits, mutations"
+    assert out["source"]["mutations"] == "stage8 markov, port tokens, by unit, threshold 5"
+    payload["sources"]["mutations"] = "<script>"
+    path.write_text(json.dumps(payload))
+    assert "mutations" not in svc.get_kernel_events(stream="security")["source"]
+
+
 def test_security_stream_marks_the_requesters_hops_and_never_passes_a_port(tmp_path, monkeypatch):
     path = _security_snapshot(
         tmp_path,
@@ -297,3 +319,57 @@ def test_fragment_sizes_follow_the_store_when_it_changes(tmp_path, monkeypatch):
     assert svc.fragment_sizes() == {"a": 0, "b": 96}
     path.unlink()
     assert svc.fragment_sizes() == {}
+
+
+def _tape(tmp_path, monkeypatch, minutes):
+    import gzip
+
+    monkeypatch.setattr(svc, "TAPE_DIR", str(tmp_path))
+    monkeypatch.setattr(svc, "_tape", {"minutes": svc.OrderedDict()})
+    for minute, rows in minutes.items():
+        stamp = time.gmtime(minute * 60)
+        day = tmp_path / time.strftime("%Y-%m-%d", stamp)
+        day.mkdir(exist_ok=True)
+        with gzip.open(day / (time.strftime("%H%M", stamp) + ".jsonl.gz"), "wt") as fh:
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+
+
+def test_tape_plays_back_a_window_in_order_across_minutes(tmp_path, monkeypatch):
+    m = 29_916_000  # 2026-11-19 00:00 UTC
+    _tape(tmp_path, monkeypatch, {
+        m: [{"t": m * 60 + 50, "seq": 900, "syscall": "connect", "unit": "nginx.service", "lane": 1},
+            {"t": m * 60 + 58, "seq": 901, "syscall": "execve", "unit": "nginx.service",
+             "novel": True, "ngram": ["clone", "execve", "brk"]}],
+        # the broker restarted: its own count began again
+        m + 1: [{"t": m * 60 + 61, "seq": 3, "syscall": "accept4", "hop": 41000, "client": 52000}],
+    })
+    out = svc.get_tape(m * 60 + 55, 10)
+    assert out["available"] and out["span"]["from"] == m * 60
+    assert [(e["syscall"], e["t"]) for e in out["events"]] == [("execve", m * 60 + 58), ("accept4", m * 60 + 61)]
+    assert out["events"][0]["novel"] and out["events"][0]["ngram"] == ["clone", "execve", "brk"]
+    assert out["events"][0]["seq"] < out["events"][1]["seq"]
+    # a hop or client port of whoever asked then is never played back
+    assert set(out["events"][1]) == {"seq", "syscall", "t"}
+
+
+def test_tape_thins_a_busy_window_and_keeps_every_mutation(tmp_path, monkeypatch):
+    m = 29_916_000
+    rows = [{"t": m * 60 + i * 0.01, "seq": i, "syscall": "accept4", "unit": "nginx.service"} for i in range(1000)]
+    rows[777] = {**rows[777], "syscall": "execve", "novel": True, "ngram": ["clone", "execve", "brk"]}
+    _tape(tmp_path, monkeypatch, {m: rows})
+    out = svc.get_tape(m * 60, 30, limit=50)
+    assert out["sampled"] and out["calls"] == 1000 and len(out["events"]) == 50
+    assert [e["syscall"] for e in out["events"] if e.get("novel")] == ["execve"]
+    times = [e["t"] for e in out["events"]]
+    assert times == sorted(times) and times[-1] - times[0] > 9
+
+
+def test_tape_is_honest_when_absent_and_bounds_the_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(svc, "TAPE_DIR", str(tmp_path / "none"))
+    monkeypatch.setattr(svc, "_tape", {"minutes": svc.OrderedDict()})
+    assert svc.get_tape(1795082400, 10)["source"]["reason"] == "no-tape"
+    with pytest.raises(ValueError):
+        svc.get_tape(1795082400, 600)
+    with pytest.raises(ValueError):
+        svc.get_tape("yesterday", 10)
