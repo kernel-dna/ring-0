@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from kernel_ai.ml.sequence_deep.judge import Judge, Transitions, call_context, load_state
+from kernel_ai.ml.sequence_deep.judge import Judge, Transitions, call_context, load_state, public_context
 from kernel_ai.ml.sequence_deep.markov import MarkovScorer
 
 JUDGE = Path(__file__).resolve().parents[1] / "kernel_ai" / "ml" / "sequence_deep" / "judge.py"
@@ -103,6 +103,30 @@ def test_judge_loads_by_path_without_the_project():
 def test_call_context_falls_back_to_comm_like_training():
     assert call_context("/system.slice/nginx.service", "nginx") == "unit:nginx.service"
     assert call_context(None, "(python3)") == "python"
+
+
+def test_kin_is_the_unit_whose_habit_the_step_is():
+    m = MarkovScorer(meta={"stage": 8, "tokens": "port", "context": "unit"})
+    renew, scope = "unit:snap.certbot.renew.service", "unit:snap.certbot.certbot.scope"
+    m.observe_pair("clone", "execve:opt", context=renew, weight=24)
+    m.observe_pair("clone", "wait4", context=renew, weight=60)
+    m.observe_pair("clone", "execve:opt", context=scope, weight=3)
+    m.observe_pair("clone", "execve:opt", context="sh", weight=50)
+    m.observe_pair("clone", "execve:opt", context="unit:cron.service", weight=1)
+    m.observe_pair("clone", "wait4", context="unit:cron.service", weight=9)
+    t = Transitions(m.state_dict())
+
+    assert t.kin("clone", "execve:opt", own=scope) == (78, renew)
+    # a unit's own steps are no kin of its own, a comm is no unit, ten rows too few to say
+    assert t.kin("clone", "execve:opt", own=renew) == (78, None)
+    assert t.kin("clone", "memfd_create", own=scope) == (0, None)
+    assert t.kin("connect:lo:eph", "connect:lo:eph") == (0, None)
+
+
+def test_public_context_names_a_unit_as_the_page_does():
+    assert public_context("unit:snap.certbot.renew.service") == "snap.certbot.renew.service"
+    assert public_context("unit:session-.scope") == public_context("unit:user@.service") == "user.slice"
+    assert public_context("python") is None and public_context(None) is None
 
 
 class _Fixed:

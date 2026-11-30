@@ -103,6 +103,14 @@ def test_build_anomaly_contract():
     assert anom["type"] == "syscall_sequence_deep"
     assert anom["meta"]["stage"] == 8
     assert anom["severity"] == "medium"
+    assert anom["message"].endswith("near read → execve")
+
+    judged = {"model": "markov", "neg_avg_logprob": 6.2, "worst_tokens": ["clone", "execve"]}
+    kin = scorer.build_anomaly({**judged, "worst_seen": 78, "worst_kin": "snap.certbot.renew.service"}, cfg)
+    assert kin["message"].endswith("near clone → execve, a habit of snap.certbot.renew.service")
+    assert kin["meta"]["worst_seen"] == 78 and kin["meta"]["worst_kin"] == "snap.certbot.renew.service"
+    never = scorer.build_anomaly({**judged, "worst_seen": 0, "worst_kin": None}, cfg)
+    assert never["message"].endswith("near clone → execve, a step never seen in training")
 
 
 def test_observe_weight_shapes_the_distribution():
@@ -273,6 +281,7 @@ def test_stage8_on_the_socket_judges_every_call_and_publishes_only_names():
     [anomaly] = worker._tick_stage8()
     assert anomaly["pid"] == 7 and anomaly["neg_avg_logprob"] >= 4.0
     assert anomaly["worst_tokens"] and all(":" not in t for t in anomaly["worst_tokens"])
+    assert anomaly["worst_seen"] == 0 and anomaly["worst_kin"] is None
     assert tracker.is_quarantined(7)
     # one rise, one verdict: the next tick has nothing new to say
     assert worker._tick_stage8() == []

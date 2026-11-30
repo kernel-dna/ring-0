@@ -109,6 +109,19 @@ def test_security_stream_publishes_names_only(tmp_path, monkeypatch):
     assert "traced_syscalls" not in out["source"]
 
 
+def test_security_stream_names_the_units_that_watch_the_machine(tmp_path, monkeypatch):
+    _security_snapshot(tmp_path, monkeypatch, [
+        {"seq": 1, "syscall": "bind", "unit": "kernel-ai-crypto-exerciser.service"},
+        {"seq": 2, "syscall": "accept4", "unit": "nginx.service"},
+        {"seq": 3, "syscall": "clone", "unit": "kernel-ai-systemd-metrics.service"},
+        {"seq": 4, "syscall": "connect"},
+    ])
+    out = svc.get_kernel_events(stream="security")
+    assert out["roles"] == {"kernel-ai-crypto-exerciser.service": "stimulus",
+                            "kernel-ai-systemd-metrics.service": "nervous"}
+    assert "roles" not in svc.get_kernel_events(stream="latency")
+
+
 def test_security_stream_passes_a_mutation_only_with_a_clean_ngram(tmp_path, monkeypatch):
     path = _security_snapshot(
         tmp_path,
@@ -137,6 +150,59 @@ def test_security_stream_passes_a_mutation_only_with_a_clean_ngram(tmp_path, mon
     payload["sources"] = {"fields": "names, units, mutations"}
     path.write_text(json.dumps(payload))
     assert svc.get_kernel_events(stream="security")["source"]["fields"] == "names, units, mutations"
+
+
+def test_security_stream_passes_a_mutations_kin_and_cause_only_when_clean(tmp_path, monkeypatch):
+    mutation = {"syscall": "connect", "novel": True, "ngram": ["clone", "connect"]}
+    _security_snapshot(
+        tmp_path,
+        monkeypatch,
+        [
+            {**mutation, "seq": 1, "seen": 0, "cause": {"kind": "none"}},
+            {**mutation, "seq": 2, "seen": 78, "kin": "snap.certbot.renew.service",
+             "cause": {"kind": "timer", "unit": "snap.certbot.renew.timer", "ago": 20, "pid": 4242}},
+            {**mutation, "seq": 3, "seen": -1, "kin": "<b>x</b>", "cause": {"kind": "boot", "ago": 3}},
+            {**mutation, "seq": 4, "seen": True, "cause": {"kind": "deploy", "unit": "a b", "ago": 10**6}},
+            {"seq": 5, "syscall": "connect", "seen": 3, "kin": "nginx.service", "cause": {"kind": "none"}},
+        ],
+    )
+
+    out = svc.get_kernel_events(stream="security")
+
+    assert [{k: e[k] for k in ("seen", "kin", "cause") if k in e} for e in out["events"]] == [
+        {"seen": 0, "cause": {"kind": "none"}},
+        {"seen": 78, "kin": "snap.certbot.renew.service",
+         "cause": {"kind": "timer", "unit": "snap.certbot.renew.timer", "ago": 20}},
+        {},
+        {"cause": {"kind": "deploy"}},
+        {},
+    ]
+
+
+def test_security_stream_passes_only_a_known_refusal(tmp_path, monkeypatch):
+    _security_snapshot(
+        tmp_path,
+        monkeypatch,
+        [{"seq": i + 1, "syscall": "setresuid", "denied": denied}
+         for i, denied in enumerate(("EPERM", "EACCES", "ENOSYS", "ENOENT", "<b>", -1, None))],
+    )
+
+    out = svc.get_kernel_events(stream="security")
+
+    assert [e.get("denied") for e in out["events"]] == ["EPERM", "EACCES", "ENOSYS", None, None, None, None]
+
+
+def test_security_stream_keeps_a_mutation_a_burst_pushed_past_the_limit(tmp_path, monkeypatch):
+    events = [{"seq": i + 1, "syscall": "connect", "unit": "kernel-ai.service"} for i in range(300)]
+    events[10] = {**events[10], "novel": True, "ngram": ["connect", "connect"]}
+    _security_snapshot(tmp_path, monkeypatch, events)
+
+    out = svc.get_kernel_events(stream="security", limit=200)["events"]
+
+    assert len(out) == 200 and out[-1]["seq"] == 300
+    assert out[0]["seq"] == 11 and out[0]["novel"] and out[1]["seq"] == 102
+    assert [e["seq"] for e in out] == sorted(e["seq"] for e in out)
+    assert svc.get_kernel_events(stream="security", limit=200, since_seq=50)["events"][0]["seq"] == 101
 
 
 def test_security_stream_passes_only_a_small_integer_lane(tmp_path, monkeypatch):

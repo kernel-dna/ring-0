@@ -89,6 +89,25 @@ def test_unit_calls_are_named_and_carry_no_path_or_pid(tmp_path, monkeypatch):
     assert "14" not in json.dumps(out)
 
 
+def test_a_units_calls_by_subsystem_where_the_kernel_defines_them(tmp_path, monkeypatch):
+    now = time.time()
+    _snapshot(tmp_path, monkeypatch, [
+        {"id": 1, "path": "/system.slice/nginx.service",
+         "calls": [[2, 40, int(now)], [3, 8, int(now)], [4, 2, int(now) - 600], [5, 6, int(now)], [6, 1, int(now)],
+                   [449, 3, int(now)]]},
+    ])
+    _genes(tmp_path, monkeypatch, [{"unit": "nginx.service", "call": "ptrace", "t": now - 60}])
+    monkeypatch.setattr(svc, "_unit_filter", lambda real: None)
+    rows = {row["id"]: row for row in svc.get_unit("nginx.service")["subsystems"]}
+    assert list(rows) == ["net", "fs", "sched", "mm", "ipc", "sec", "drv"]
+    # recvfrom last grew ten minutes ago: a kind of the unit's, not one it is making now
+    assert rows["net"] == {"id": "net", "calls": 50, "distinct": 3, "live": 2,
+                           "top": ["accept4", "connect", "recvfrom"], "new": 0}
+    # ioctl is fs/ioctl.c, ptrace kernel/ptrace.c; a number with no name is in none
+    assert (rows["fs"]["calls"], rows["sec"]["calls"], rows["sec"]["new"]) == (6, 1, 1)
+    assert sum(row["calls"] for row in rows.values()) == 57
+
+
 def test_slices_and_scopes_have_no_filter_to_read(tmp_path, monkeypatch):
     _snapshot(tmp_path, monkeypatch, [{"id": 2, "path": "/user.slice/user-1000.slice/session-4.scope",
                                        "calls": [[6, 1, int(time.time())]]}])
@@ -196,6 +215,20 @@ def test_mutations_say_which_are_loud(tmp_path, monkeypatch):
     assert view["count"] == 2 and view["loud_count"] == 1
     assert [(e["call"], e["loud"]) for e in view["events"]] == [("brk", False), ("ptrace", True)]
     assert out["loud_calls"] == ["execve", "ptrace"]
+
+
+def test_the_day_of_mutations_is_the_bodys_the_apparatus_only_counted(tmp_path, monkeypatch):
+    now = time.time()
+    monkeypatch.setitem(svc._cache, "loud", frozenset({"execve"}))
+    _snapshot(tmp_path, monkeypatch, [{"id": 1, "path": "/system.slice/nginx.service", "calls": [[6, 1, int(now)]]}])
+    _genes(tmp_path, monkeypatch, [
+        {"unit": "nginx.service", "call": "brk", "t": now - 60},
+        {"unit": "kernel-ai-sensor-broker.service", "call": "execve", "t": now - 30},
+        {"unit": "kernel-ai-crypto-exerciser.service", "call": "bind", "t": now - 20},
+    ])
+    view = svc.get_units()["mutations"]
+    assert (view["count"], view["loud_count"], [e["unit"] for e in view["events"]]) == (1, 0, ["nginx.service"])
+    assert view["apparatus"] == {"count": 2, "loud_count": 1}
 
 
 def test_mutations_unavailable_without_the_gene_watch(tmp_path, monkeypatch):

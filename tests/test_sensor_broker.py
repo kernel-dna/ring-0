@@ -104,6 +104,19 @@ def test_names_view_keeps_only_the_syscall_name():
     assert asked == [(88, 42), (89, 42)]
 
 
+def test_names_view_names_a_refusal_but_never_the_return_value():
+    def call(ret, name="setresuid"):
+        return {"schema": "kernel.event/v1", "kind": "syscall_span", "pid": 7,
+                "syscall": {"name": name, "return": ret}}
+
+    assert broker.names_view(call(-1)) == {"syscall": "setresuid", "denied": "EPERM"}
+    assert broker.names_view(call(-13, "openat")) == {"syscall": "openat", "denied": "EACCES"}
+    assert broker.names_view(call(-38, "clone3")) == {"syscall": "clone3", "denied": "ENOSYS"}
+    # other failures, a success, a byte count and a malformed value say nothing
+    for ret in (-2, -11, -111, 0, 1, 38, 4096, "-1", None, -1.0, True):
+        assert broker.names_view(call(ret)) == {"syscall": "setresuid"}
+
+
 def test_public_unit_folds_like_the_ml_context_and_hides_sessions():
     spec = importlib.util.spec_from_file_location(
         "markov_for_broker_test", Path(__file__).parents[1] / "kernel_ai" / "ml" / "sequence_deep" / "markov.py"
@@ -162,10 +175,186 @@ def test_stage8_marks_the_one_call_whose_window_rises_over_the_threshold(tmp_pat
     marked = [e for e in out if e.get("novel")]
     assert len(marked) == 1
     assert marked[0]["ngram"] and all(broker._SYSCALL_NAME.fullmatch(n) for n in marked[0]["ngram"])
+    # loopback connects were never in training, so no unit has them as a habit
+    assert marked[0]["seen"] == 0 and "kin" not in marked[0]
     assert out[0]["bits"] is None and all(isinstance(e["bits"], float) for e in out[1:])
     # the port that made the calls unlikely never reaches the snapshot
-    assert not any(set(e) - {"syscall", "unit", "bits", "novel", "ngram", "hop"} for e in out)
+    assert not any(set(e) - {"syscall", "unit", "bits", "novel", "ngram", "seen", "hop"} for e in out)
     assert stage8.description == "stage8 markov, port tokens, by unit, threshold 4"
+
+
+def test_a_verdict_carries_what_else_was_going_on(tmp_path):
+    stage8 = broker.Stage8(str(_artifact(tmp_path)))
+    causes = broker.Causes(time.time() - 600, timer_dirs=(), dpkg_log=str(tmp_path / "none.log"),
+                           proc_root=str(tmp_path / "proc"))
+    out = [broker.names_view(call, lambda cid, pid: EXERCISER, stage8, causes=causes) for call in _calls()]
+
+    marked = [e for e in out if e.get("novel")]
+    assert marked[0]["cause"] == {"kind": "start", "unit": "kernel-ai-crypto-exerciser.service", "ago": 0}
+    assert not any("cause" in e for e in out if not e.get("novel"))
+    assert {"seen", "kin", "cause"} <= set(broker.TAPE_FIELDS)
+
+
+def _timer(directory, name, unit=None):
+    directory.mkdir(parents=True, exist_ok=True)
+    body = "[Unit]\nDescription=x\n\n[Timer]\nOnCalendar=daily\n" + (f"Unit={unit}\n" if unit else "")
+    (directory / name).write_text(body)
+
+
+def _proc(root, pid, ppid, parent_cgroup):
+    (root / str(pid)).mkdir(parents=True, exist_ok=True)
+    (root / str(pid) / "stat").write_text(f"{pid} (snap (run)) S {ppid} {pid} {pid} 0 -1")
+    (root / str(ppid)).mkdir(parents=True, exist_ok=True)
+    (root / str(ppid) / "cgroup").write_text(f"0::/{parent_cgroup}\n")
+
+
+def test_timers_name_the_unit_they_start(tmp_path):
+    _timer(tmp_path / "lib", "snap.certbot.renew.timer")
+    _timer(tmp_path / "lib", "e2scrub_all.timer", unit="e2scrub_all.service")
+    _timer(tmp_path / "etc", "logrotate.timer", unit="logrotate-now.service")
+    _timer(tmp_path / "lib", "logrotate.timer")
+
+    timers = broker.load_timers((str(tmp_path / "etc"), str(tmp_path / "lib"), str(tmp_path / "missing")))
+    assert timers == {"snap.certbot.renew.service": "snap.certbot.renew.timer",
+                      "escrub_all.service": "e2scrub_all.timer",
+                      "logrotate-now.service": "logrotate.timer"}
+
+
+def test_causes_tell_a_timer_from_an_admin_and_from_systemd(tmp_path):
+    _timer(tmp_path / "timers", "snap.certbot.renew.timer")
+    proc = tmp_path / "proc"
+    _proc(proc, 70, 60, "system.slice/snap.certbot.renew.service")
+    _proc(proc, 81, 1, "init.scope")
+    _proc(proc, 91, 1, "init.scope")
+    t0 = 10_000.0
+    causes = broker.Causes(t0, timer_dirs=(str(tmp_path / "timers"),), dpkg_log=str(tmp_path / "dpkg.log"),
+                           proc_root=str(proc))
+    causes.observe(4, 50, "nginx.service", t0 + 5)                     # running before the broker
+    causes.observe(5, 70, "snap.certbot.certbot.scope", t0 + 100)      # snap run, from the renew service
+    assert causes.explain(5, "snap.certbot.certbot.scope", t0 + 120) == {
+        "kind": "timer", "unit": "snap.certbot.renew.timer", "ago": 20}
+
+    causes.observe(9, 80, "user.slice", t0 + 200)                      # sudo systemctl restart kernel-ai
+    causes.observe(6, 81, "kernel-ai.service", t0 + 210)
+    assert causes.explain(6, "kernel-ai.service", t0 + 212) == {"kind": "deploy", "unit": "kernel-ai.service", "ago": 2}
+    assert causes.explain(1, "init.scope", t0 + 215) == {"kind": "deploy", "unit": "kernel-ai.service", "ago": 5}
+
+    causes.observe(7, 91, "cron.service", t0 + 500)                    # nobody at work
+    assert causes.explain(7, "cron.service", t0 + 530) == {"kind": "start", "unit": "cron.service", "ago": 30}
+    # systemd with nothing started lately, but an admin at work
+    causes.observe(9, 80, "user.slice", t0 + 800)
+    assert causes.explain(1, "init.scope", t0 + 810) == {"kind": "deploy", "ago": 10}
+    # a shell forked in a running unit keeps its cgroup: nothing started it
+    causes.observe(7, 92, "cron.service", t0 + 900)
+    assert causes.explain(7, "cron.service", t0 + 900) == {"kind": "none"}
+    assert causes.explain(4, "nginx.service", t0 + 10) == {"kind": "none"}
+    assert causes.explain(9, "user.slice", t0 + 900) == {"kind": "session"}
+
+
+def test_causes_see_dpkg_at_work_but_not_a_rotated_log(tmp_path):
+    log = tmp_path / "dpkg.log"
+    causes = broker.Causes(0.0, timer_dirs=(), dpkg_log=str(log), proc_root=str(tmp_path))
+    log.write_text("2026-11-28 06:32:10 status installed libc-bin:amd64 2.35\n")
+    os.utime(log, (5000, 5000))
+    assert causes.explain(3, "nginx.service", 5060) == {"kind": "package", "ago": 60}
+    assert causes.explain(3, "nginx.service", 5000 + broker.CAUSE_PACKAGE_S + 1) == {"kind": "none"}
+    log.write_text("")
+    os.utime(log, (5000, 5000))
+    assert causes.explain(3, "nginx.service", 5060) == {"kind": "none"}
+
+
+NGINX = "system.slice/nginx.service"
+SESSION = "user.slice/user-1000.slice/session-3.scope"
+APP = "user.slice/user-1000.slice/user@1000.service/app.slice/app-cursor-2505.scope"
+
+
+def _spans(kind, n):
+    """n calls of a web server (accept, then connect to the app) or of a shell (clone, execve)."""
+    if kind == "web":
+        pair = [{"name": "accept4"}, {"name": "connect", "sockaddr": {"family": "inet", "addr": "127.0.0.1", "port": 8000}}]
+    else:
+        pair = [{"name": "clone"}, {"name": "execve", "path": "/usr/bin/id"}]
+    return (pair * n)[:n]
+
+
+def _units_artifact(tmp_path):
+    """The exerciser of _artifact, plus nginx serving and a login running commands."""
+    from kernel_ai.ml.sequence_deep.judge import arg_token
+    from kernel_ai.ml.sequence_deep.markov import MarkovScorer
+
+    m = MarkovScorer(meta={"stage": 8, "tokens": "port", "context": "unit", "threshold": 6.0})
+    for context, spans in (("unit:kernel-ai-crypto-exerciser.service",
+                            [{"name": "bind", "sockaddr": {"family": "38"}}, {"name": "accept4"}] * 200),
+                           ("unit:nginx.service", _spans("web", 400)),
+                           ("unit:session-.scope", _spans("shell", 400))):
+        tokens = [arg_token(s, s["name"], "port") for s in spans]
+        for a, b in zip(tokens, tokens[1:]):
+            m.observe_pair(a, b, context=context)
+    path = tmp_path / "markov_latest.joblib"
+    path.write_bytes(pickle.dumps({"encoder": {"token_to_id": {}}, "markov": m.state_dict()}, protocol=4))
+    return path
+
+
+def _run(stage8, pid, path, spans):
+    paths = {1: path}
+    for span in spans:
+        call = {"schema": "kernel.event/v1", "kind": "syscall_span", "pid": pid, "cgroup_id": 1, "syscall": span}
+        broker.names_view(call, lambda cid, p: paths.get(cid), stage8)
+
+
+def test_similarity_is_one_for_the_same_shares_and_zero_for_nothing_shared():
+    p = {("a", "b"): 0.75, ("b", "a"): 0.25}
+    assert broker.similarity(p, p) == pytest.approx(1.0)
+    assert broker.similarity(p, {("c", "c"): 1.0}) == pytest.approx(0.0)
+    q = {("a", "b"): 0.5, ("c", "c"): 0.5}
+    assert 0.0 < broker.similarity(p, q) < 1.0
+    assert broker.similarity(p, q) == pytest.approx(broker.similarity(q, p))
+
+
+def test_a_process_reads_like_its_unit_and_a_shell_in_it_does_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(broker, "FP_MIN_LIVE", 20)
+    stage8 = broker.Stage8(str(_units_artifact(tmp_path)))
+    _run(stage8, 42, NGINX, _spans("web", 64))
+    _run(stage8, 43, NGINX, _spans("shell", 64))
+    _run(stage8, 44, SESSION, _spans("shell", 64))
+    _run(stage8, 45, APP, _spans("web", 64))
+
+    out = stage8.fingerprints(time.time())
+    procs = out["processes"]
+
+    web, shell = procs["42"], procs["43"]
+    assert web["unit"] == "nginx.service" and web["calls"] == 64
+    assert web["nearest"][0][0] == "nginx.service" and web["similarity"] > 0.9
+    assert web["unseen"] == 0.0
+    assert web["score"] < out["threshold"]
+    assert ["accept4", "connect"] in [s[:2] for s in web["steps"]]
+    # a shell in nginx reads like a login, not like nginx
+    assert shell["unit"] == "nginx.service" and shell["nearest"][0][0] == "user.slice"
+    assert shell["similarity"] < 0.2
+    # and takes no step nginx took in training
+    assert shell["unseen"] == 1.0
+    # a login's processes, and an app inside one, get no fingerprint: only their unit as the page names it
+    assert procs["44"] == {"unit": "user.slice"} and procs["45"] == {"unit": "user.slice"}
+    # Stage 8 backs off to the whole machine for a row nginx never had, and takes the shell for normal
+    assert shell["score"] < out["threshold"]
+    # tokens never leave: no port, no exec class
+    strings = [v for e in procs.values() for row in e.get("steps", []) + e.get("nearest", []) for v in row
+               if isinstance(v, str)]
+    assert strings and not any(":" in s for s in strings)
+    assert set(out["units"]) == {"nginx.service"} and 0.0 < out["units"]["nginx.service"]["drift"] < 1.0
+    assert out["window"] == 64 and out["model"] == stage8.description
+
+
+def test_fingerprints_work_out_a_bounded_number_of_processes_a_pass(tmp_path):
+    stage8 = broker.Stage8(str(_units_artifact(tmp_path)))
+    for pid in range(100, 100 + broker.FP_WORK + 5):
+        _run(stage8, pid, NGINX, _spans("web", 20))
+
+    assert len(stage8.fingerprints(time.time())["processes"]) == broker.FP_WORK
+    assert len(stage8.fingerprints(time.time())["processes"]) == broker.FP_WORK + 5
+    # a process too new for Stage 8's window has none yet
+    _run(stage8, 7, NGINX, _spans("web", 5))
+    assert "7" not in stage8.fingerprints(time.time())["processes"]
 
 
 def test_stage8_marks_nothing_without_a_calibrated_artifact(tmp_path):
@@ -269,8 +458,11 @@ def test_names_only_snapshot_lists_lanes_and_mutations(tmp_path, monkeypatch):
     stage8 = broker.Stage8(str(_artifact(tmp_path)))
 
     broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, stage8=stage8, lanes=broker.Lanes())
+    assert json.loads(output.read_text())["sources"]["fields"] == "names, units, denials, hops, clients, lanes, bits, mutations, kin"
 
-    assert json.loads(output.read_text())["sources"]["fields"] == "names, units, hops, clients, lanes, bits, mutations"
+    causes = broker.Causes(1.0, timer_dirs=(), dpkg_log=str(tmp_path / "none.log"))
+    broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, stage8=stage8, lanes=broker.Lanes(), causes=causes)
+    assert json.loads(output.read_text())["sources"]["fields"].endswith("mutations, kin, causes")
 
 
 def test_names_only_snapshot_names_the_judge_it_marks_with(tmp_path, monkeypatch):
@@ -280,12 +472,12 @@ def test_names_only_snapshot_names_the_judge_it_marks_with(tmp_path, monkeypatch
 
     broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, stage8=broker.Stage8(str(_artifact(tmp_path))))
     sources = json.loads(output.read_text())["sources"]
-    assert sources["fields"] == "names, units, hops, clients, bits, mutations"
+    assert sources["fields"] == "names, units, denials, hops, clients, bits, mutations, kin"
     assert sources["mutations"] == "stage8 markov, port tokens, by unit, threshold 4"
 
     uncalibrated = broker.Stage8(str(_artifact(tmp_path, threshold=None, name="old.joblib")))
     broker.write_snapshot(deque(), seq=0, dropped=0, started_at=1.0, stage8=uncalibrated)
-    assert json.loads(output.read_text())["sources"]["fields"] == "names, units, hops, clients"
+    assert json.loads(output.read_text())["sources"]["fields"] == "names, units, denials, hops, clients"
 
 
 def test_names_only_snapshot_does_not_claim_wakeup_correlation(tmp_path, monkeypatch):
@@ -298,7 +490,7 @@ def test_names_only_snapshot_does_not_claim_wakeup_correlation(tmp_path, monkeyp
     )
 
     payload = json.loads(output.read_text())
-    assert payload["sources"]["fields"] == "names, units, hops, clients"
+    assert payload["sources"]["fields"] == "names, units, denials, hops, clients"
     assert "wakeup" not in payload["sources"]
     assert payload["events"] == [{"syscall": "bind", "seq": 1}]
 
@@ -502,7 +694,8 @@ def test_tape_keeps_a_minute_whole_and_only_the_public_fields(tmp_path):
 
     tape = broker.Tape(str(tmp_path))
     t0 = 1795082400.0  # 2026-11-19 10:00:00 UTC
-    event = {"seq": 1, "syscall": "connect", "unit": "nginx.service", "lane": 2, "hop": 41000, "client": 52000}
+    event = {"seq": 1, "syscall": "connect", "unit": "nginx.service", "lane": 2, "hop": 41000, "client": 52000,
+             "denied": "EACCES"}
     tape.write(event, t0 + 5)
     tape.write({"seq": 2, "syscall": "execve", "unit": "nginx.service", "bits": 11.2, "novel": True,
                 "ngram": ["clone", "execve"]}, t0 + 59)
@@ -513,7 +706,7 @@ def test_tape_keeps_a_minute_whole_and_only_the_public_fields(tmp_path):
     with gzip.open(day / "1000.jsonl.gz", "rt") as fh:
         rows = [json.loads(line) for line in fh]
     assert rows == [
-        {"t": t0 + 5, "seq": 1, "syscall": "connect", "unit": "nginx.service", "lane": 2},
+        {"t": t0 + 5, "seq": 1, "syscall": "connect", "unit": "nginx.service", "lane": 2, "denied": "EACCES"},
         {"t": t0 + 59, "seq": 2, "syscall": "execve", "unit": "nginx.service", "bits": 11.2, "novel": True,
          "ngram": ["clone", "execve"]},
     ]
