@@ -109,6 +109,19 @@ def test_security_stream_publishes_names_only(tmp_path, monkeypatch):
     assert "traced_syscalls" not in out["source"]
 
 
+def test_security_stream_names_the_units_that_watch_the_machine(tmp_path, monkeypatch):
+    _security_snapshot(tmp_path, monkeypatch, [
+        {"seq": 1, "syscall": "bind", "unit": "kernel-ai-crypto-exerciser.service"},
+        {"seq": 2, "syscall": "accept4", "unit": "nginx.service"},
+        {"seq": 3, "syscall": "clone", "unit": "kernel-ai-systemd-metrics.service"},
+        {"seq": 4, "syscall": "connect"},
+    ])
+    out = svc.get_kernel_events(stream="security")
+    assert out["roles"] == {"kernel-ai-crypto-exerciser.service": "stimulus",
+                            "kernel-ai-systemd-metrics.service": "nervous"}
+    assert "roles" not in svc.get_kernel_events(stream="latency")
+
+
 def test_security_stream_passes_a_mutation_only_with_a_clean_ngram(tmp_path, monkeypatch):
     path = _security_snapshot(
         tmp_path,
@@ -139,6 +152,59 @@ def test_security_stream_passes_a_mutation_only_with_a_clean_ngram(tmp_path, mon
     assert svc.get_kernel_events(stream="security")["source"]["fields"] == "names, units, mutations"
 
 
+def test_security_stream_passes_a_mutations_kin_and_cause_only_when_clean(tmp_path, monkeypatch):
+    mutation = {"syscall": "connect", "novel": True, "ngram": ["clone", "connect"]}
+    _security_snapshot(
+        tmp_path,
+        monkeypatch,
+        [
+            {**mutation, "seq": 1, "seen": 0, "cause": {"kind": "none"}},
+            {**mutation, "seq": 2, "seen": 78, "kin": "snap.certbot.renew.service",
+             "cause": {"kind": "timer", "unit": "snap.certbot.renew.timer", "ago": 20, "pid": 4242}},
+            {**mutation, "seq": 3, "seen": -1, "kin": "<b>x</b>", "cause": {"kind": "boot", "ago": 3}},
+            {**mutation, "seq": 4, "seen": True, "cause": {"kind": "deploy", "unit": "a b", "ago": 10**6}},
+            {"seq": 5, "syscall": "connect", "seen": 3, "kin": "nginx.service", "cause": {"kind": "none"}},
+        ],
+    )
+
+    out = svc.get_kernel_events(stream="security")
+
+    assert [{k: e[k] for k in ("seen", "kin", "cause") if k in e} for e in out["events"]] == [
+        {"seen": 0, "cause": {"kind": "none"}},
+        {"seen": 78, "kin": "snap.certbot.renew.service",
+         "cause": {"kind": "timer", "unit": "snap.certbot.renew.timer", "ago": 20}},
+        {},
+        {"cause": {"kind": "deploy"}},
+        {},
+    ]
+
+
+def test_security_stream_passes_only_a_known_refusal(tmp_path, monkeypatch):
+    _security_snapshot(
+        tmp_path,
+        monkeypatch,
+        [{"seq": i + 1, "syscall": "setresuid", "denied": denied}
+         for i, denied in enumerate(("EPERM", "EACCES", "ENOSYS", "ENOENT", "<b>", -1, None))],
+    )
+
+    out = svc.get_kernel_events(stream="security")
+
+    assert [e.get("denied") for e in out["events"]] == ["EPERM", "EACCES", "ENOSYS", None, None, None, None]
+
+
+def test_security_stream_keeps_a_mutation_a_burst_pushed_past_the_limit(tmp_path, monkeypatch):
+    events = [{"seq": i + 1, "syscall": "connect", "unit": "kernel-ai.service"} for i in range(300)]
+    events[10] = {**events[10], "novel": True, "ngram": ["connect", "connect"]}
+    _security_snapshot(tmp_path, monkeypatch, events)
+
+    out = svc.get_kernel_events(stream="security", limit=200)["events"]
+
+    assert len(out) == 200 and out[-1]["seq"] == 300
+    assert out[0]["seq"] == 11 and out[0]["novel"] and out[1]["seq"] == 102
+    assert [e["seq"] for e in out] == sorted(e["seq"] for e in out)
+    assert svc.get_kernel_events(stream="security", limit=200, since_seq=50)["events"][0]["seq"] == 101
+
+
 def test_security_stream_passes_only_a_small_integer_lane(tmp_path, monkeypatch):
     path = _security_snapshot(
         tmp_path,
@@ -154,6 +220,28 @@ def test_security_stream_passes_only_a_small_integer_lane(tmp_path, monkeypatch)
 
     assert [e.get("lane") for e in out["events"]] == [0, 999, None, None, None, None, None]
     assert out["source"]["fields"] == "names, units, lanes, mutations"
+
+
+def test_security_stream_passes_stage8_bits_and_names_its_judge(tmp_path, monkeypatch):
+    path = _security_snapshot(
+        tmp_path,
+        monkeypatch,
+        [{"seq": i + 1, "syscall": "connect", "bits": bits}
+         for i, bits in enumerate([0.0, 7.26, 40.0, 40.5, -1, True, "3", None])],
+    )
+    payload = json.loads(path.read_text())
+    payload["sources"] = {"fields": "names, units, lanes, bits, mutations",
+                          "mutations": "stage8 markov, port tokens, by unit, threshold 5"}
+    path.write_text(json.dumps(payload))
+
+    out = svc.get_kernel_events(stream="security")
+
+    assert [e.get("bits", "-") for e in out["events"]] == [0.0, 7.3, 40.0, "-", "-", "-", "-", None]
+    assert out["source"]["fields"] == "names, units, lanes, bits, mutations"
+    assert out["source"]["mutations"] == "stage8 markov, port tokens, by unit, threshold 5"
+    payload["sources"]["mutations"] = "<script>"
+    path.write_text(json.dumps(payload))
+    assert "mutations" not in svc.get_kernel_events(stream="security")["source"]
 
 
 def test_security_stream_marks_the_requesters_hops_and_never_passes_a_port(tmp_path, monkeypatch):
@@ -297,3 +385,57 @@ def test_fragment_sizes_follow_the_store_when_it_changes(tmp_path, monkeypatch):
     assert svc.fragment_sizes() == {"a": 0, "b": 96}
     path.unlink()
     assert svc.fragment_sizes() == {}
+
+
+def _tape(tmp_path, monkeypatch, minutes):
+    import gzip
+
+    monkeypatch.setattr(svc, "TAPE_DIR", str(tmp_path))
+    monkeypatch.setattr(svc, "_tape", {"minutes": svc.OrderedDict()})
+    for minute, rows in minutes.items():
+        stamp = time.gmtime(minute * 60)
+        day = tmp_path / time.strftime("%Y-%m-%d", stamp)
+        day.mkdir(exist_ok=True)
+        with gzip.open(day / (time.strftime("%H%M", stamp) + ".jsonl.gz"), "wt") as fh:
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+
+
+def test_tape_plays_back_a_window_in_order_across_minutes(tmp_path, monkeypatch):
+    m = 29_916_000  # 2026-11-19 00:00 UTC
+    _tape(tmp_path, monkeypatch, {
+        m: [{"t": m * 60 + 50, "seq": 900, "syscall": "connect", "unit": "nginx.service", "lane": 1},
+            {"t": m * 60 + 58, "seq": 901, "syscall": "execve", "unit": "nginx.service",
+             "novel": True, "ngram": ["clone", "execve", "brk"]}],
+        # the broker restarted: its own count began again
+        m + 1: [{"t": m * 60 + 61, "seq": 3, "syscall": "accept4", "hop": 41000, "client": 52000}],
+    })
+    out = svc.get_tape(m * 60 + 55, 10)
+    assert out["available"] and out["span"]["from"] == m * 60
+    assert [(e["syscall"], e["t"]) for e in out["events"]] == [("execve", m * 60 + 58), ("accept4", m * 60 + 61)]
+    assert out["events"][0]["novel"] and out["events"][0]["ngram"] == ["clone", "execve", "brk"]
+    assert out["events"][0]["seq"] < out["events"][1]["seq"]
+    # a hop or client port of whoever asked then is never played back
+    assert set(out["events"][1]) == {"seq", "syscall", "t"}
+
+
+def test_tape_thins_a_busy_window_and_keeps_every_mutation(tmp_path, monkeypatch):
+    m = 29_916_000
+    rows = [{"t": m * 60 + i * 0.01, "seq": i, "syscall": "accept4", "unit": "nginx.service"} for i in range(1000)]
+    rows[777] = {**rows[777], "syscall": "execve", "novel": True, "ngram": ["clone", "execve", "brk"]}
+    _tape(tmp_path, monkeypatch, {m: rows})
+    out = svc.get_tape(m * 60, 30, limit=50)
+    assert out["sampled"] and out["calls"] == 1000 and len(out["events"]) == 50
+    assert [e["syscall"] for e in out["events"] if e.get("novel")] == ["execve"]
+    times = [e["t"] for e in out["events"]]
+    assert times == sorted(times) and times[-1] - times[0] > 9
+
+
+def test_tape_is_honest_when_absent_and_bounds_the_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(svc, "TAPE_DIR", str(tmp_path / "none"))
+    monkeypatch.setattr(svc, "_tape", {"minutes": svc.OrderedDict()})
+    assert svc.get_tape(1795082400, 10)["source"]["reason"] == "no-tape"
+    with pytest.raises(ValueError):
+        svc.get_tape(1795082400, 600)
+    with pytest.raises(ValueError):
+        svc.get_tape("yesterday", 10)

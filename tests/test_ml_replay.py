@@ -104,3 +104,47 @@ def test_unit_context_replaces_comm_when_the_id_is_known():
     assert by_unit.context == "unit:kernel-ai-ml.service"
     assert to_event({**obj, "cgroup_id": 56}, context="unit", cgroups={55: "x"}).context == "python"
     assert to_event(obj).context == "python"
+
+
+def test_argument_tokens_say_where_a_call_goes():
+    base = {"kind": "syscall_span", "timestamp": "2026-11-19T10:00:01Z", "pid": 7, "comm": "nginx"}
+
+    def tok(span, tokens):
+        return to_event({**base, "syscall": span}, tokens=tokens).syscall
+
+    upstream = {"name": "connect", "sockaddr": {"family": "inet", "addr": "127.0.0.1", "port": 8000}}
+    sweep = {"name": "connect", "sockaddr": {"family": "inet", "addr": "127.0.0.1", "port": 39017}}
+    out = {"name": "connect", "sockaddr": {"family": "inet6", "addr": "2a05:d014::1", "port": 443}}
+    assert [tok(s, "name") for s in (upstream, sweep, out)] == ["connect"] * 3
+    assert [tok(s, "class") for s in (upstream, sweep, out)] == ["connect:lo", "connect:lo", "connect:out"]
+    assert [tok(s, "port") for s in (upstream, sweep, out)] == ["connect:lo:8000", "connect:lo:eph", "connect:out:443"]
+    assert tok({"name": "bind", "sockaddr": {"family": "38"}}, "class") == "bind:alg"
+    assert tok({"name": "bind", "sockaddr": {"family": "inet", "addr": "0.0.0.0", "port": 80}}, "port") == "bind:any:80"
+    assert tok({"name": "connect", "sockaddr": {"family": "unix", "path": "/run/x"}}, "port") == "connect:unix"
+    assert tok({"name": "connect"}, "class") == "connect"
+    # fileless code runs from an fd; a dropped binary from a writable directory
+    assert tok({"name": "execve", "path": "/proc/self/fd/5"}, "class") == "execve:fd"
+    assert tok({"name": "execveat", "path": ""}, "class") == "execveat:fd"
+    assert tok({"name": "execve", "path": "/dev/shm/x"}, "class") == "execve:tmp"
+    assert tok({"name": "execve", "path": "/usr/bin/ss"}, "class") == "execve:sys"
+    assert tok({"name": "accept4", "sockaddr": {"family": "inet", "addr": "127.0.0.1"}}, "port") == "accept4"
+
+
+def test_judge_counts_each_window_that_rises_over_each_threshold_once():
+    from kernel_ai.ml.replay import _judge
+    from kernel_ai.ml.sequence_deep.markov import MarkovScorer
+
+    m = MarkovScorer()
+    m.observe(["accept4", "connect"] * 500)
+    usual = ["accept4", "connect"] * 40
+    odd = ["clone", "ptrace", "memfd_create"] * 22
+    names = usual + odd + usual + odd
+    evs = [_ev(1000 + i * 0.01, 5, n, comm="nginx") for i, n in enumerate(names)]
+    evs += [_ev(1000 + i * 0.01, 6, n, comm="cron") for i, n in enumerate(usual)]
+    res = replay(evs, _cfg(), stide=None, deep=None, judge=_judge(m.state_dict(), _cfg()))
+    assert sum(res.judge_edges[4.0].values()) == 2
+    assert res.judge_edges[4.0]["nginx"] == 2
+    out = summarize(res, _cfg())
+    row = {r["threshold"]: r for r in out["judge"]["grid"]}
+    assert row[4.0]["mutations"] == 2 and row[4.0]["mutations_by_context"][0][0] == "nginx"
+    assert "→" in max(res.judge, key=lambda s: s.score).detail

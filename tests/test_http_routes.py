@@ -159,6 +159,16 @@ def test_process_lineage_reads_traits_only_when_asked(client, monkeypatch):
     assert asked == [(77, True), (77, False), (77, False), (77, False)]
 
 
+def test_process_fingerprint_route_reads_the_brokers_file(client, monkeypatch, tmp_path):
+    from kernel_ai.services import fingerprint
+
+    monkeypatch.setattr(fingerprint, "FINGERPRINTS", str(tmp_path / "missing.json"))
+    reply = client.get("/api/process/77/fingerprint")
+    assert reply.status_code == 200
+    assert reply.get_json()["available"] is False and reply.get_json()["reason"] == "no-broker"
+    assert client.get("/api/process/x/fingerprint").status_code == 404
+
+
 def test_process_identity_view_uses_lightweight_snapshot(client, monkeypatch):
     monkeypatch.setattr(
         process_handlers._processes_service,

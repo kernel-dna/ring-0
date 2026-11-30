@@ -103,6 +103,14 @@ def test_build_anomaly_contract():
     assert anom["type"] == "syscall_sequence_deep"
     assert anom["meta"]["stage"] == 8
     assert anom["severity"] == "medium"
+    assert anom["message"].endswith("near read → execve")
+
+    judged = {"model": "markov", "neg_avg_logprob": 6.2, "worst_tokens": ["clone", "execve"]}
+    kin = scorer.build_anomaly({**judged, "worst_seen": 78, "worst_kin": "snap.certbot.renew.service"}, cfg)
+    assert kin["message"].endswith("near clone → execve, a habit of snap.certbot.renew.service")
+    assert kin["meta"]["worst_seen"] == 78 and kin["meta"]["worst_kin"] == "snap.certbot.renew.service"
+    never = scorer.build_anomaly({**judged, "worst_seen": 0, "worst_kin": None}, cfg)
+    assert never["message"].endswith("near clone → execve, a step never seen in training")
 
 
 def test_observe_weight_shapes_the_distribution():
@@ -195,7 +203,7 @@ def test_corpus_file_train(tmp_path):
     assert "markov" in blob and "encoder" in blob
 
 
-def _stage8_worker(tracker, score_by_pid, *, warn=3.0):
+def _stage8_worker(tracker, score_by_pid, *, warn=3.0, tokens="name"):
     """A worker stripped to the fields _tick_stage8 touches (no DB, no model)."""
     from kernel_ai.ml.worker import MLWorker
 
@@ -218,12 +226,100 @@ def _stage8_worker(tracker, score_by_pid, *, warn=3.0):
             "worst_tokens": tokens[:2],
         },
         build_anomaly=lambda score, cfg: {"stage": 8, "pid": score.get("pid")},
+        markov=SimpleNamespace(meta={} if tokens == "name" else {"tokens": tokens}),
     )
     worker._stage8_scored_at = -1
+    worker._stage8_refused = None
     worker._stage8_pid_marks = {}
     worker._last_stage8_log = 0.0
     worker._last_stage8_emit = 0.0
+    worker.seq_socket_source = None
     return worker
+
+
+def _judged_worker(tracker, markov, *, warn=4.0):
+    """The same worker on the socket stream, where Stage 8 is the per-call judge."""
+    worker = _stage8_worker(tracker, lambda tokens: 0.0, warn=warn)
+    worker.cfg.stage8_judge_lanes = 64
+    worker.seq_socket_source = object()
+    worker.deep_scorer.markov = markov
+    worker.deep_scorer.build_anomaly = lambda score, cfg: {"stage": 8, **score}
+    worker._judge = worker._judge_markov = None
+    worker._stage8_verdicts = []
+    worker._stage8_peak = None
+    worker._stage8_emitted = {}
+    return worker
+
+
+def _exerciser_markov():
+    m = MarkovScorer(meta={"stage": 8, "tokens": "port", "context": "unit"})
+    usual = ["bind:alg", "accept4"] * 200
+    for a, b in zip(usual, usual[1:]):
+        m.observe_pair(a, b, context="unit:kernel-ai-crypto-exerciser.service")
+    return m
+
+
+def _socket_calls(pid=7):
+    from kernel_ai.ml.collectors.base import SyscallEvent
+
+    calls = [("bind", {"sockaddr": {"family": "38"}}), ("accept4", None)] * 20
+    calls += [("connect", {"sockaddr": {"family": "inet", "addr": "127.0.0.1", "port": 40000 + i}})
+              for i in range(70)]
+    return [SyscallEvent(ts=i * 0.01, pid=pid, uid=0, comm="python3", syscall=name,
+                         context="unit:kernel-ai-crypto-exerciser.service", args=args)
+            for i, (name, args) in enumerate(calls)]
+
+
+def test_stage8_on_the_socket_judges_every_call_and_publishes_only_names():
+    from kernel_ai.ml.sequence import NgramTracker
+
+    tracker = NgramTracker(n=3, window=200)
+    worker = _judged_worker(tracker, _exerciser_markov())
+    events = _socket_calls()
+    tracker.update_stream(events)
+    worker._judge_stream(events)
+    [anomaly] = worker._tick_stage8()
+    assert anomaly["pid"] == 7 and anomaly["neg_avg_logprob"] >= 4.0
+    assert anomaly["worst_tokens"] and all(":" not in t for t in anomaly["worst_tokens"])
+    assert anomaly["worst_seen"] == 0 and anomaly["worst_kin"] is None
+    assert tracker.is_quarantined(7)
+    # one rise, one verdict: the next tick has nothing new to say
+    assert worker._tick_stage8() == []
+
+
+def test_stage8_on_the_socket_keeps_a_cooldown_per_unit():
+    from dataclasses import replace
+
+    from kernel_ai.ml.sequence import NgramTracker
+
+    tracker = NgramTracker(n=3, window=200)
+    worker = _judged_worker(tracker, _exerciser_markov())
+    worker.cfg.stage8_cooldown_sec = 120.0
+    first = _socket_calls(pid=7)
+    tracker.update_stream(first)
+    worker._judge_stream(first)
+    assert [a["pid"] for a in worker._tick_stage8()] == [7]
+    # the same unit again inside the cooldown: a verdict in the journal, no report
+    again = _socket_calls(pid=8)
+    worker._judge_stream(again)
+    assert worker._tick_stage8() == [] and tracker.is_quarantined(8)
+    # another unit's verdict is its own report
+    other = [replace(ev, context="unit:nginx.service") for ev in _socket_calls(pid=9)]
+    worker._judge_stream(other)
+    assert [a["pid"] for a in worker._tick_stage8()] == [9]
+
+def test_stage8_on_the_socket_stays_idle_on_a_collector_without_contexts():
+    from dataclasses import replace
+
+    from kernel_ai.ml.sequence import NgramTracker
+
+    tracker = NgramTracker(n=3, window=200)
+    worker = _judged_worker(tracker, _exerciser_markov())
+    old = [replace(ev, context=None, args=None) for ev in _socket_calls()]
+    tracker.update_stream(old)
+    worker._judge_stream(old)
+    assert worker._tick_stage8() == []
+    assert worker._stage8_refused == "port" and tracker.quarantined_pids() == 0
 
 
 def test_stage8_quarantines_the_pid_it_flagged():
@@ -241,12 +337,26 @@ def test_stage8_quarantines_the_pid_it_flagged():
     assert sum(sum(b.values()) for b in tracker._pending.values()) > 0
 
     worker = _stage8_worker(tracker, lambda tokens: 9.0)
-    anomaly = worker._tick_stage8()
+    [anomaly] = worker._tick_stage8()
 
     assert anomaly == {"stage": 8, "pid": 41}
     # Nothing that pid contributed may reach the profile.
     assert tracker.drain_pending() == {}
     assert tracker.quarantined_pids() == 1
+
+
+def test_stage8_stays_idle_on_an_artifact_over_argument_tokens():
+    from kernel_ai.ml.collectors.base import SyscallEvent
+    from kernel_ai.ml.sequence import NgramTracker
+
+    tracker = NgramTracker(n=3, window=200)
+    tracker.update_stream(
+        [SyscallEvent(ts=i * 0.01, pid=41, uid=0, comm="evil", syscall=s)
+         for i, s in enumerate(["ptrace", "memfd_create", "execve", "connect"] * 5)]
+    )
+    worker = _stage8_worker(tracker, lambda tokens: 9.0, tokens="port")
+    assert worker._tick_stage8() == []
+    assert tracker.quarantined_pids() == 0
 
 
 def test_stage8_quarantines_even_when_the_cooldown_eats_the_report():
@@ -264,7 +374,7 @@ def test_stage8_quarantines_even_when_the_cooldown_eats_the_report():
         [SyscallEvent(ts=i * 0.01, pid=41, uid=0, comm="evil", syscall=s)
          for i, s in enumerate(["ptrace", "memfd_create", "execve", "connect"] * 5)]
     )
-    assert worker._tick_stage8() is None
+    assert worker._tick_stage8() == []
     assert tracker.quarantined_pids() == 1
     assert tracker.drain_pending() == {}
 
@@ -281,7 +391,7 @@ def test_stage8_leaves_a_quiet_pid_learning():
     )
     worker = _stage8_worker(tracker, lambda tokens: 0.2)
 
-    assert worker._tick_stage8() is None
+    assert worker._tick_stage8() == []
     assert tracker.quarantined_pids() == 0
     assert tracker.drain_pending() == {"accept4|accept4|accept4": 38}
 
@@ -355,5 +465,8 @@ def test_unit_context_takes_the_innermost_unit():
     assert unit_context("user.slice/user-1000.slice/session-41.scope") == "unit:session-.scope"
     assert unit_context("system.slice/system-sshd.slice/ssh@12-172.31.0.1:22-1.2.3.4:5555.service") \
         == "unit:ssh@.service"
+    assert unit_context("system.slice/snap.certbot.certbot-3f2a9c1e-4b5d-4e6f-8a7b-9c0d1e2f3a4b.scope") == "unit:snap.certbot.certbot.scope"
+    assert unit_context("system.slice/docker-4a4cf6836e9d86948aadf8aeb5b2d23c25a22005326bd197447f41b49acf6d89.scope") == "unit:docker.scope"
+    assert unit_context("system.slice/snap-core22-2438.mount") == "unit:snap-core-.mount"
     assert unit_context("") == "unit:-.slice"
     assert unit_context(None) is None
