@@ -48,3 +48,29 @@ type RawEvent struct {
 	ArgLen     uint16
 	Arg        [128]byte
 }
+
+// LifeEvent must remain byte-for-byte aligned with struct life_event in
+// sensor.bpf.c, for the same reason as RawEvent.
+type LifeEvent struct {
+	AtNS                  uint64
+	StartBoottimeNS       uint64
+	ParentStartBoottimeNS uint64
+	CgroupID              uint64
+	Kind                  uint32
+	PID                   uint32
+	PPID                  uint32
+	UID                   uint32
+	ExitCode              int32
+	OOM                   uint32
+	Comm                  [16]byte
+	SenderStartBoottimeNS uint64
+	CapsBefore            uint64
+	CapsAfter             uint64
+	SenderPID             uint32
+	Signal                int32
+	SiCode                int32
+	CallNR                uint32
+	IDsBefore             [4]uint32
+	IDsAfter              [4]uint32
+	SenderComm            [16]byte
+}

@@ -33,6 +33,18 @@ type sensorInflightValue struct {
 	_       [2]byte
 }
 
+type sensorLifeBudget struct {
+	_      structs.HostLayout
+	AtNs   uint64
+	Tokens uint64
+}
+
+type sensorLifeBudgetKey struct {
+	_    structs.HostLayout
+	Tgid uint32
+	Kind uint32
+}
+
 type sensorPeerDistance struct {
 	_           structs.HostLayout
 	LastNs      uint64
@@ -67,14 +79,22 @@ const (
 	sensorMapIgnoredTgids      = "ignored_tgids"
 	sensorMapInflight          = "inflight"
 	sensorMapInflightArgs      = "inflight_args"
+	sensorMapLifeBudgets       = "life_budgets"
+	sensorMapLives             = "lives"
+	sensorMapOomVictims        = "oom_victims"
 	sensorMapPeerDistance      = "peer_distance"
 	sensorMapSyscallSetBlank   = "syscall_set_blank"
 	sensorMapSyscallSets       = "syscall_sets"
 	sensorMapWakeups           = "wakeups"
 	sensorMapWatchedSyscalls   = "watched_syscalls"
 	sensorProgCountSysEnter    = "count_sys_enter"
+	sensorProgTraceCommitCreds = "trace_commit_creds"
 	sensorProgTraceConnRequest = "trace_conn_request"
+	sensorProgTraceOomVictim   = "trace_oom_victim"
+	sensorProgTraceProcessExit = "trace_process_exit"
+	sensorProgTraceProcessFork = "trace_process_fork"
 	sensorProgTraceSchedWakeup = "trace_sched_wakeup"
+	sensorProgTraceSignal      = "trace_signal"
 	sensorProgTraceSysEnter    = "trace_sys_enter"
 	sensorProgTraceSysExit     = "trace_sys_exit"
 	sensorProgTraceTcpConnect  = "trace_tcp_connect"
@@ -123,8 +143,13 @@ type sensorSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type sensorProgramSpecs struct {
 	CountSysEnter    *ebpf.ProgramSpec `ebpf:"count_sys_enter"`
+	TraceCommitCreds *ebpf.ProgramSpec `ebpf:"trace_commit_creds"`
 	TraceConnRequest *ebpf.ProgramSpec `ebpf:"trace_conn_request"`
+	TraceOomVictim   *ebpf.ProgramSpec `ebpf:"trace_oom_victim"`
+	TraceProcessExit *ebpf.ProgramSpec `ebpf:"trace_process_exit"`
+	TraceProcessFork *ebpf.ProgramSpec `ebpf:"trace_process_fork"`
 	TraceSchedWakeup *ebpf.ProgramSpec `ebpf:"trace_sched_wakeup"`
+	TraceSignal      *ebpf.ProgramSpec `ebpf:"trace_signal"`
 	TraceSysEnter    *ebpf.ProgramSpec `ebpf:"trace_sys_enter"`
 	TraceSysExit     *ebpf.ProgramSpec `ebpf:"trace_sys_exit"`
 	TraceTcpConnect  *ebpf.ProgramSpec `ebpf:"trace_tcp_connect"`
@@ -140,6 +165,9 @@ type sensorMapSpecs struct {
 	IgnoredTgids    *ebpf.MapSpec `ebpf:"ignored_tgids"`
 	Inflight        *ebpf.MapSpec `ebpf:"inflight"`
 	InflightArgs    *ebpf.MapSpec `ebpf:"inflight_args"`
+	LifeBudgets     *ebpf.MapSpec `ebpf:"life_budgets"`
+	Lives           *ebpf.MapSpec `ebpf:"lives"`
+	OomVictims      *ebpf.MapSpec `ebpf:"oom_victims"`
 	PeerDistance    *ebpf.MapSpec `ebpf:"peer_distance"`
 	SyscallSetBlank *ebpf.MapSpec `ebpf:"syscall_set_blank"`
 	SyscallSets     *ebpf.MapSpec `ebpf:"syscall_sets"`
@@ -179,6 +207,9 @@ type sensorMaps struct {
 	IgnoredTgids    *ebpf.Map `ebpf:"ignored_tgids"`
 	Inflight        *ebpf.Map `ebpf:"inflight"`
 	InflightArgs    *ebpf.Map `ebpf:"inflight_args"`
+	LifeBudgets     *ebpf.Map `ebpf:"life_budgets"`
+	Lives           *ebpf.Map `ebpf:"lives"`
+	OomVictims      *ebpf.Map `ebpf:"oom_victims"`
 	PeerDistance    *ebpf.Map `ebpf:"peer_distance"`
 	SyscallSetBlank *ebpf.Map `ebpf:"syscall_set_blank"`
 	SyscallSets     *ebpf.Map `ebpf:"syscall_sets"`
@@ -194,6 +225,9 @@ func (m *sensorMaps) Close() error {
 		m.IgnoredTgids,
 		m.Inflight,
 		m.InflightArgs,
+		m.LifeBudgets,
+		m.Lives,
+		m.OomVictims,
 		m.PeerDistance,
 		m.SyscallSetBlank,
 		m.SyscallSets,
@@ -213,8 +247,13 @@ type sensorVariables struct {
 // It can be passed to loadSensorObjects or ebpf.CollectionSpec.LoadAndAssign.
 type sensorPrograms struct {
 	CountSysEnter    *ebpf.Program `ebpf:"count_sys_enter"`
+	TraceCommitCreds *ebpf.Program `ebpf:"trace_commit_creds"`
 	TraceConnRequest *ebpf.Program `ebpf:"trace_conn_request"`
+	TraceOomVictim   *ebpf.Program `ebpf:"trace_oom_victim"`
+	TraceProcessExit *ebpf.Program `ebpf:"trace_process_exit"`
+	TraceProcessFork *ebpf.Program `ebpf:"trace_process_fork"`
 	TraceSchedWakeup *ebpf.Program `ebpf:"trace_sched_wakeup"`
+	TraceSignal      *ebpf.Program `ebpf:"trace_signal"`
 	TraceSysEnter    *ebpf.Program `ebpf:"trace_sys_enter"`
 	TraceSysExit     *ebpf.Program `ebpf:"trace_sys_exit"`
 	TraceTcpConnect  *ebpf.Program `ebpf:"trace_tcp_connect"`
@@ -223,8 +262,13 @@ type sensorPrograms struct {
 func (p *sensorPrograms) Close() error {
 	return _SensorClose(
 		p.CountSysEnter,
+		p.TraceCommitCreds,
 		p.TraceConnRequest,
+		p.TraceOomVictim,
+		p.TraceProcessExit,
+		p.TraceProcessFork,
 		p.TraceSchedWakeup,
+		p.TraceSignal,
 		p.TraceSysEnter,
 		p.TraceSysExit,
 		p.TraceTcpConnect,
