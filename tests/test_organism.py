@@ -110,6 +110,86 @@ def test_a_first_reading_takes_two_samples(tmp_path, monkeypatch):
     assert svc.vitals() is out
 
 
+def _unit(path, user, system, rbytes=0, wbytes=0, tasks=3, slab=1000, sock=0, shmem=0):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "cpu.stat").write_text(f"usage_usec {user + system}\nuser_usec {user}\nsystem_usec {system}\n")
+    # the disk 252:0 under its device-mapper volume 253:0, both counting the same bytes
+    (path / "io.stat").write_text(f"252:0 rbytes={rbytes} wbytes={wbytes} rios=1 wios=1\n"
+                                  f"253:0 rbytes={rbytes} wbytes={wbytes} rios=1 wios=1\n")
+    (path / "memory.stat").write_text(f"anon 4096\nfile 8192\nkernel_stack 16384\npagetables 4096\n"
+                                      f"percpu 0\nsock {sock}\nshmem {shmem}\nslab {slab}\n")
+    (path / "pids.current").write_text(f"{tasks}\n")
+
+
+def _stacked_disk(tmp_path, monkeypatch):
+    dev = tmp_path / "devblock"
+    disk = tmp_path / "devices" / "vda"
+    (disk / "vda3").mkdir(parents=True)
+    (disk / "dev").write_text("252:0\n")
+    (disk / "vda3" / "dev").write_text("252:3\n")
+    (dev / "253:0" / "slaves").mkdir(parents=True)
+    (dev / "253:0" / "slaves" / "vda3").symlink_to(disk / "vda3")
+    monkeypatch.setattr(svc, "SYS_DEV_BLOCK", str(dev))
+
+
+@pytest.fixture
+def anatomy_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(svc, "_anatomy", {})
+    root = tmp_path / "cg"
+    (root / "system.slice").mkdir(parents=True)
+    (root / "cgroup.controllers").write_text("cpu memory io pids\n")
+    monkeypatch.setattr(svc, "CGROUP_ROOT", str(root))
+    _stacked_disk(tmp_path, monkeypatch)
+    return root
+
+
+def test_a_units_anatomy_sums_what_it_folds_and_counts_a_disk_once(anatomy_root):
+    for n, (user, system) in enumerate([(1000, 3000), (500, 500)], 1):
+        _unit(anatomy_root / "system.slice" / f"getty@tty{n}.service", user, system, rbytes=100, wbytes=50)
+    reading = svc._unit_reading("getty@.service")
+    assert (reading["user_usec"], reading["system_usec"]) == (1500, 3500)
+    assert (reading["rbytes"], reading["wbytes"]) == (200, 100)
+    assert reading["tasks"] == 6 and reading["memory"]["slab"] == 2000
+    assert svc._unit_reading("nginx.service") is None
+
+
+def _reading(t, user, system, rbytes=0, tasks=4):
+    return {"t": t, "user_usec": user, "system_usec": system, "rbytes": rbytes, "wbytes": 0, "tasks": tasks,
+            "memory": {"anon": 1, "file": 2, "sock": 64, "shmem": 0, "kernel_stack": 10, "pagetables": 20,
+                       "slab": 30, "percpu": 0}}
+
+
+def test_depth_rates_the_window_and_splits_the_units_whole_life():
+    out = svc.depth("nginx.service", _reading(0.0, 9_000_000, 1_000_000),
+                    _reading(2.0, 9_250_000, 1_750_000, 4_000_000), cpus=2)
+    # the window alone would say 75% in the kernel; its ticks are too few to tell
+    assert out["ring0"] == {"share": 0.1591, "system_s": 1.8, "user_s": 9.2}
+    assert out["cpu"] == 0.25 and out["depth"]["fs"]["block_bps"] == 2_000_000
+    assert out["depth"]["fs"]["cache"] == 2
+    assert out["depth"]["mm"] == {"anon": 1, "kernel": 60} and out["depth"]["net"] == {"sock": 64}
+    assert out["depth"]["sched"] == {"tasks": 4}
+    assert svc.depth("nginx.service", _reading(0.0, 0, 0), _reading(1.0, 0, 0), 1)["ring0"]["share"] is None
+
+
+def test_template_instances_in_their_own_slice_are_their_unit(tmp_path):
+    root = tmp_path / "cg"
+    _cgroup(root / "system.slice" / "system-postgresql.slice" / "postgresql@14-main.service", 100)
+    (root / "system.slice" / "system-modprobe.slice").mkdir(parents=True)
+    assert [name for name, _ in svc._cgroups(str(root))] == ["postgresql@.service"]
+
+
+def test_anatomy_takes_two_readings_once_and_knows_no_stranger(anatomy_root, monkeypatch):
+    _unit(anatomy_root / "system.slice" / "nginx.service", 1000, 3000)
+    slept = []
+    monkeypatch.setattr(svc.time, "sleep", slept.append)
+    out = svc.anatomy("nginx.service")
+    assert slept == [svc.WINDOW_MIN_S] and out["available"] and out["role"] == "body"
+    assert svc.anatomy("nginx.service") is out
+    assert svc.anatomy("sshd.service")["source"]["reason"] == "unit-not-found"
+    with pytest.raises(ValueError):
+        svc.anatomy("../etc")
+
+
 def test_no_cgroup2_no_vitals(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "CGROUP_ROOT", str(tmp_path))
     assert svc.vitals() == {"available": False, "units": [], "source": {"kind": "cgroup2", "reason": "no-cgroup2"}}
