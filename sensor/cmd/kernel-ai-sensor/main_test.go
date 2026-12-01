@@ -19,6 +19,136 @@ func TestRawEventLayoutMatchesBPF(t *testing.T) {
 	}
 }
 
+func TestLifeEventLayoutMatchesBPF(t *testing.T) {
+	if size := binary.Size(sensorbpf.LifeEvent{}); size != 160 {
+		t.Fatalf("LifeEvent size = %d, want 160", size)
+	}
+}
+
+// current is the sender only when a process asked for the signal; a fault, a
+// timer or the OOM killer runs in whatever task the kernel was in.
+func TestASignalNamesItsSenderOnlyWhereAProcessAskedForIt(t *testing.T) {
+	cases := []struct {
+		code   int32
+		sender bool
+	}{
+		{0, true},     // SI_USER: kill, pidfd_send_signal
+		{-1, true},    // SI_QUEUE
+		{-6, true},    // SI_TKILL
+		{0x80, false}, // SI_KERNEL
+		{1, false},    // SEGV_MAPERR
+		{-2, false},   // SI_TIMER
+	}
+	for _, tc := range cases {
+		raw := sensorbpf.LifeEvent{Kind: lifeSignal, PID: 900, StartBoottimeNS: 50_000_000_000,
+			Signal: 15, SiCode: tc.code, SenderPID: 1, SenderStartBoottimeNS: 120_000_000}
+		copy(raw.SenderComm[:], "systemd")
+		life, ok := normalizeLife(raw, 1, 0)
+		if !ok || life.Kind != "signal" || life.Signal == nil || life.Signal.Number != 15 || life.Signal.Code != int(tc.code) {
+			t.Fatalf("%d: %+v", tc.code, life)
+		}
+		if life.StartTicks != 5000 || life.Exit != nil || life.Creds != nil {
+			t.Fatalf("%d: the target is not named as /proc names it: %+v", tc.code, life)
+		}
+		from := life.Signal.From
+		if tc.sender != (from != nil) || tc.sender == life.Signal.Kernel {
+			t.Fatalf("%d: from %+v, kernel %v", tc.code, from, life.Signal.Kernel)
+		}
+		if from != nil && (from.PID != 1 || from.StartTicks != 12 || from.Comm != "systemd") {
+			t.Fatalf("%d: sender %+v", tc.code, from)
+		}
+	}
+}
+
+func TestAChangeOfCredentialsCarriesBothSidesAndTheCallInFlight(t *testing.T) {
+	raw := sensorbpf.LifeEvent{Kind: lifeCreds, PID: 4242, CallNR: unix.SYS_SETRESUID,
+		IDsBefore: [4]uint32{0, 0, 0, 0}, IDsAfter: [4]uint32{0, 33, 0, 0},
+		CapsBefore: 1<<41 - 1, CapsAfter: 0}
+	life, ok := normalizeLife(raw, 1, 0)
+	if !ok || life.Kind != "creds" || life.Creds == nil || life.Signal != nil {
+		t.Fatalf("%+v", life)
+	}
+	want := `{"call":"setresuid","before":{"uid":0,"euid":0,"gid":0,"egid":0,"caps":2199023255551},` +
+		`"after":{"uid":0,"euid":33,"gid":0,"egid":0,"caps":0}}`
+	if got, _ := json.Marshal(life.Creds); string(got) != want {
+		t.Fatalf("got %s", got)
+	}
+	// capset and unshare are not traced: no call to name
+	raw.CallNR = 0
+	life, _ = normalizeLife(raw, 2, 0)
+	if strings.Contains(string(marshalLine(life)), `"call"`) {
+		t.Fatalf("an untraced call was named: %s", marshalLine(life))
+	}
+}
+
+// /proc/<pid>/stat counts starttime in USER_HZ ticks of start_boottime,
+// rounded down: the same pair of numbers must name the life from both ends.
+func TestABirthIsNamedAsProcStatNamesIt(t *testing.T) {
+	raw := sensorbpf.LifeEvent{
+		Kind:                  lifeFork,
+		AtNS:                  5_000_000_000,
+		StartBoottimeNS:       123_456_789_012,
+		ParentStartBoottimeNS: 9_999_999,
+		PID:                   4242,
+		PPID:                  1,
+	}
+	copy(raw.Comm[:], "systemd")
+	life, ok := normalizeLife(raw, 3, 1_700_000_000_000_000_000)
+	if !ok || life.Kind != "fork" || life.Schema != event.LifeSchemaV1 || life.Sequence != 3 {
+		t.Fatalf("envelope: %+v", life)
+	}
+	// the parent is pid 1, which started at 0 ticks: a start the payload must still carry
+	if life.StartTicks != 12345 || life.ParentStartTicks == nil || *life.ParentStartTicks != 0 || life.Comm != "systemd" {
+		t.Fatalf("start %d, parent start %v, comm %q", life.StartTicks, life.ParentStartTicks, life.Comm)
+	}
+	if life.Timestamp != "2023-11-14T22:13:25Z" {
+		t.Fatalf("timestamp %s", life.Timestamp)
+	}
+	payload := string(marshalLine(life))
+	if strings.Contains(payload, `"exit"`) || !strings.Contains(payload, `"ppid":1`) ||
+		!strings.Contains(payload, `"parent_start_ticks":0`) {
+		t.Fatalf("birth payload: %s", payload)
+	}
+	raw.Kind = lifeExit
+	death, _ := normalizeLife(raw, 4, 0)
+	if strings.Contains(string(marshalLine(death)), "parent_start_ticks") {
+		t.Fatalf("a death carries a parent start")
+	}
+	if _, ok := normalizeLife(sensorbpf.LifeEvent{Kind: 7}, 1, 0); ok {
+		t.Fatalf("an unknown kind was published")
+	}
+}
+
+func TestADeathCarriesTheStatusWaitWouldReturn(t *testing.T) {
+	cases := []struct {
+		code int32
+		oom  bool
+		want string
+	}{
+		{0, false, `{"code":0}`},
+		{3 << 8, false, `{"code":3}`},
+		{9, true, `{"signal":9,"oom":true}`},
+		{0x80 | 11, false, `{"signal":11,"core":true}`},
+	}
+	for _, tc := range cases {
+		raw := sensorbpf.LifeEvent{Kind: lifeExit, ExitCode: tc.code}
+		if tc.oom {
+			raw.OOM = 1
+		}
+		life, ok := normalizeLife(raw, 1, 0)
+		if !ok || life.Kind != "exit" {
+			t.Fatalf("%#x: %+v", tc.code, life)
+		}
+		got, err := json.Marshal(life.Exit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%#x: got %s, want %s", tc.code, got, tc.want)
+		}
+	}
+}
+
 func sockaddr(family uint16, rest ...byte) []byte {
 	data := binary.NativeEndian.AppendUint16(nil, family)
 	return append(data, rest...)

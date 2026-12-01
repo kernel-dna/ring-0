@@ -33,6 +33,7 @@ import (
 type config struct {
 	socketPath           string
 	securitySocketPath   string
+	lifeSocketPath       string
 	peerSnapshotPath     string
 	peerSnapshotInterval time.Duration
 	setsSnapshotPath     string
@@ -396,7 +397,7 @@ func decodeSockaddr(data []byte) *event.Sockaddr {
 	}
 }
 
-func marshalLine(normalized event.KernelEventV1) []byte {
+func marshalLine(normalized any) []byte {
 	payload, err := json.Marshal(normalized)
 	if err != nil {
 		return nil
@@ -404,10 +405,133 @@ func marshalLine(normalized event.KernelEventV1) []byte {
 	return append(payload, '\n')
 }
 
+// Kinds on the lives ring. Must match LIFE_* in sensor.bpf.c.
+const (
+	lifeFork   = 1
+	lifeExit   = 2
+	lifeSignal = 3
+	lifeCreds  = 4
+)
+
+// si_code of a signal a process asked for: kill and pidfd_send_signal,
+// sigqueue, tgkill. Any other code is the kernel's own, whoever was running.
+const (
+	siUser  = 0
+	siQueue = -1
+	siTkill = -6
+)
+
+// The calls a change of credentials can be named by: the traced ones.
+var credentialCalls = securityNames()
+
+// userHZ is the unit /proc/<pid>/stat counts starttime in: USER_HZ, which is
+// 100 on both architectures built here whatever CONFIG_HZ the kernel ticks at.
+const userHZ = 100
+
+func startTicks(boottimeNS uint64) uint64 {
+	return boottimeNS / (uint64(time.Second) / userHZ)
+}
+
+func exitStatus(code int32, oom bool) *event.ExitStatus {
+	status := &event.ExitStatus{OOM: oom}
+	if signal := int(code & 0x7f); signal != 0 {
+		status.Signal = signal
+		status.Core = code&0x80 != 0
+	} else {
+		exited := int(code>>8) & 0xff
+		status.Code = &exited
+	}
+	return status
+}
+
+func normalizeLife(raw sensorbpf.LifeEvent, sequence uint64, offset int64) (event.LifeEventV1, bool) {
+	life := event.LifeEventV1{
+		Schema:     event.LifeSchemaV1,
+		Sequence:   sequence,
+		Timestamp:  time.Unix(0, offset+int64(raw.AtNS)).UTC().Format(time.RFC3339Nano),
+		AtNS:       raw.AtNS,
+		PID:        raw.PID,
+		PPID:       raw.PPID,
+		UID:        raw.UID,
+		CgroupID:   raw.CgroupID,
+		Comm:       comm(raw.Comm),
+		StartTicks: startTicks(raw.StartBoottimeNS),
+	}
+	switch raw.Kind {
+	case lifeFork:
+		life.Kind = "fork"
+		parent := startTicks(raw.ParentStartBoottimeNS)
+		life.ParentStartTicks = &parent
+	case lifeExit:
+		life.Kind = "exit"
+		life.Exit = exitStatus(raw.ExitCode, raw.OOM != 0)
+	case lifeSignal:
+		life.Kind = "signal"
+		life.Signal = &event.LifeSignalV1{Number: int(raw.Signal), Code: int(raw.SiCode)}
+		switch raw.SiCode {
+		case siUser, siQueue, siTkill:
+			life.Signal.From = &event.LifeSender{
+				PID:        raw.SenderPID,
+				StartTicks: startTicks(raw.SenderStartBoottimeNS),
+				Comm:       comm(raw.SenderComm),
+			}
+		default:
+			life.Signal.Kernel = true
+		}
+	case lifeCreds:
+		life.Kind = "creds"
+		life.Creds = &event.LifeCredsV1{
+			Call:   credentialCalls[raw.CallNR],
+			Before: credentials(raw.IDsBefore, raw.CapsBefore),
+			After:  credentials(raw.IDsAfter, raw.CapsAfter),
+		}
+	default:
+		return life, false
+	}
+	return life, true
+}
+
+func credentials(ids [4]uint32, caps uint64) event.Credentials {
+	return event.Credentials{UID: ids[0], EUID: ids[1], GID: ids[2], EGID: ids[3], Caps: caps}
+}
+
+// readLives publishes the lives ring until it is closed. A failure to read it
+// is returned rather than logged, so that the sensor stops and systemd brings
+// it back instead of carrying on with births and deaths silently gone.
+func readLives(ctx context.Context, reader *ringbuf.Reader, stream *broker, offset int64, print bool) error {
+	var sequence uint64
+	for {
+		record, err := reader.Read()
+		if err != nil {
+			if errors.Is(err, ringbuf.ErrClosed) || ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("read lives ring: %w", err)
+		}
+		var raw sensorbpf.LifeEvent
+		if err := binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &raw); err != nil {
+			log.Printf("decode life event: %v", err)
+			continue
+		}
+		sequence++
+		life, ok := normalizeLife(raw, sequence, offset)
+		if !ok {
+			continue
+		}
+		if payload := marshalLine(life); payload != nil {
+			stream.publish(payload)
+			if print {
+				_, _ = os.Stdout.Write(payload)
+			}
+		}
+	}
+}
+
 func parseFlags() config {
 	var cfg config
 	flag.StringVar(&cfg.socketPath, "socket", "/run/kernel-ai/sensor.sock", "unixpacket output socket")
 	flag.StringVar(&cfg.securitySocketPath, "security-socket", "", "unixpacket socket for the security syscall class (empty = class not traced)")
+	flag.StringVar(&cfg.lifeSocketPath, "life-socket", "", "unixpacket socket for process births and deaths (empty = not traced)")
 	flag.StringVar(&cfg.peerSnapshotPath, "peer-distance-snapshot", "", "file to publish per-peer TTL distance to (empty = not measured)")
 	flag.DurationVar(&cfg.peerSnapshotInterval, "peer-distance-interval", 5*time.Second, "how often to republish the peer distance snapshot")
 	flag.StringVar(&cfg.setsSnapshotPath, "syscall-sets-snapshot", "", "file to publish every cgroup's calls by syscall number to (empty = not counted)")
@@ -505,6 +629,43 @@ func run(ctx context.Context, cfg config) error {
 		}
 		links = append(links, countLink)
 	}
+	if cfg.lifeSocketPath != "" {
+		forkLink, err := link.AttachRawTracepoint(link.RawTracepointOptions{
+			Name:    "sched_process_fork",
+			Program: objects.TraceProcessFork,
+		})
+		if err != nil {
+			return fmt.Errorf("attach sched_process_fork: %w", err)
+		}
+		links = append(links, forkLink)
+		deathLink, err := link.Tracepoint("sched", "sched_process_exit", objects.TraceProcessExit, nil)
+		if err != nil {
+			return fmt.Errorf("attach sched_process_exit: %w", err)
+		}
+		links = append(links, deathLink)
+		oomLink, err := link.Tracepoint("oom", "mark_victim", objects.TraceOomVictim, nil)
+		if err != nil {
+			return fmt.Errorf("attach oom mark_victim: %w", err)
+		}
+		links = append(links, oomLink)
+		// what happens to a life between its ends; without them births and
+		// deaths still stand, so a kernel without one is logged, not refused
+		signalLink, err := link.AttachRawTracepoint(link.RawTracepointOptions{
+			Name:    "signal_generate",
+			Program: objects.TraceSignal,
+		})
+		if err != nil {
+			log.Printf("attach signal_generate: %v; signals not traced", err)
+		} else {
+			links = append(links, signalLink)
+		}
+		credsLink, err := link.Kprobe("commit_creds", objects.TraceCommitCreds, nil)
+		if err != nil {
+			log.Printf("attach commit_creds: %v; credentials not traced", err)
+		} else {
+			links = append(links, credsLink)
+		}
+	}
 	defer func() {
 		for _, attached := range links {
 			_ = attached.Close()
@@ -548,13 +709,42 @@ func run(ctx context.Context, cfg config) error {
 	if cfg.setsSnapshotPath != "" {
 		go publishSyscallSets(ctx, objects.SyscallSets, cfg, time.Now())
 	}
+	lifeFailed := make(chan error, 1)
+	if cfg.lifeSocketPath != "" {
+		lifeReader, err := ringbuf.NewReader(objects.Lives)
+		if err != nil {
+			return fmt.Errorf("open lives ring: %w", err)
+		}
+		defer lifeReader.Close()
+		go func() {
+			<-ctx.Done()
+			_ = lifeReader.Close()
+		}()
+		lifeStream := newBroker()
+		go func() {
+			if serveErr := lifeStream.serve(ctx, cfg.lifeSocketPath); serveErr != nil && ctx.Err() == nil {
+				log.Printf("life socket server stopped: %v", serveErr)
+			}
+		}()
+		go func() {
+			if lifeErr := readLives(ctx, lifeReader, lifeStream, offset, cfg.printEvents); lifeErr != nil {
+				lifeFailed <- lifeErr
+				_ = reader.Close()
+			}
+		}()
+	}
 
 	var sequence uint64
-	log.Printf("sensor ready socket=%s syscalls=%d min_duration=%s security_socket=%q security_syscalls=%d",
-		cfg.socketPath, len(names), cfg.minDuration, cfg.securitySocketPath, len(security))
+	log.Printf("sensor ready socket=%s syscalls=%d min_duration=%s security_socket=%q security_syscalls=%d life_socket=%q",
+		cfg.socketPath, len(names), cfg.minDuration, cfg.securitySocketPath, len(security), cfg.lifeSocketPath)
 	for {
 		record, readErr := reader.Read()
 		if readErr != nil {
+			select {
+			case lifeErr := <-lifeFailed:
+				return lifeErr
+			default:
+			}
 			if errors.Is(readErr, ringbuf.ErrClosed) || ctx.Err() != nil {
 				return nil
 			}

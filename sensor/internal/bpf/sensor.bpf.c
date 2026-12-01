@@ -30,6 +30,7 @@ struct user_pt_regs {
 #define TASK_COMM_LEN 16
 #define MAX_INFLIGHT 32768
 #define RING_BYTES (8 * 1024 * 1024)
+#define LIFE_RING_BYTES (512 * 1024)
 #define MAX_PEERS 4096
 #define ARG_BYTES 128
 #define MAX_ARG_INFLIGHT 4096
@@ -136,11 +137,101 @@ struct arg_value {
     __u8 data[ARG_BYTES];
 };
 
-/* Only real_parent->tgid is read, relocated against the running kernel's BTF
-   like sk_buff below. */
+/* A birth or a death, on the lives ring rather than events: a different record
+   for a different consumer, read only when --life-socket asks for it. Must
+   match LifeEvent in bpf.go and the life* kinds in cmd/kernel-ai-sensor. */
+#define LIFE_FORK 1   /* pid is a new process, ppid the one that forked it */
+#define LIFE_EXIT 2   /* the last thread of pid has exited */
+#define LIFE_SIGNAL 3 /* pid was sent a signal, by sender_pid or by the kernel */
+#define LIFE_CREDS 4  /* pid's credentials changed: the ids and capabilities before and after */
+
+struct life_event {
+    __u64 at_ns;
+    /* As /proc/<pid>/stat counts it, so with the pid it names one life: pids
+       come back, a start time does not. */
+    __u64 start_boottime_ns;
+    __u64 parent_start_boottime_ns;
+    __u64 cgroup_id;
+    __u32 kind;
+    __u32 pid;
+    __u32 ppid;
+    __u32 uid;
+    __s32 exit_code; /* wait status: code << 8, or the signal, 0x80 on a core */
+    __u32 oom;
+    char comm[TASK_COMM_LEN];
+    /* LIFE_SIGNAL: the task current was; si_code says whether it sent the signal */
+    __u64 sender_start_boottime_ns;
+    /* LIFE_CREDS: permitted capabilities, kernel_cap_t's 64 bits */
+    __u64 caps_before;
+    __u64 caps_after;
+    __u32 sender_pid;
+    __s32 signal;
+    __s32 si_code;
+    __u32 call_nr;      /* LIFE_CREDS: the traced call in flight, 0 for none */
+    __u32 ids_before[4]; /* uid, euid, gid, egid */
+    __u32 ids_after[4];
+    char sender_comm[TASK_COMM_LEN];
+};
+
+#define PF_KTHREAD 0x00200000
+#define SIGNAL_GROUP_EXIT 0x00000004
+
+struct signal_struct {
+    struct {
+        int counter;
+    } live;
+    int group_exit_code;
+    unsigned int flags;
+} __attribute__((preserve_access_index));
+
+/* kuid_t and kgid_t */
+struct kernel_id {
+    __u32 val;
+};
+
+/* kernel_cap_t is two 32-bit words on 5.15 and one 64-bit word since 6.3: eight
+   bytes, the low word first, either way. Read whole, never by its member. */
+struct kernel_caps {
+    __u64 val;
+};
+
+/* The permitted set, not the effective one: what a process may raise, which an
+   exec, a set*id call or capset changes, while the effective set is what it has
+   raised just now, which ping, for one, lowers and raises around each socket. */
+struct cred {
+    struct kernel_id uid;
+    struct kernel_id gid;
+    struct kernel_id euid;
+    struct kernel_id egid;
+    struct kernel_caps cap_permitted;
+} __attribute__((preserve_access_index));
+
+struct kernfs_node {
+    __u64 id;
+} __attribute__((preserve_access_index));
+
+struct cgroup {
+    struct kernfs_node *kn;
+} __attribute__((preserve_access_index));
+
+struct css_set {
+    struct cgroup *dfl_cgrp;
+} __attribute__((preserve_access_index));
+
+/* Only the fields read here, relocated against the running kernel's BTF like
+   sk_buff below. */
 struct task_struct {
-    struct task_struct *real_parent;
+    unsigned int flags;
+    __s32 exit_code;
+    __s32 pid;
     __s32 tgid;
+    struct task_struct *real_parent;
+    struct task_struct *group_leader;
+    __u64 start_boottime;
+    struct signal_struct *signal;
+    const struct cred *real_cred;
+    struct css_set *cgroups;
+    char comm[TASK_COMM_LEN];
 } __attribute__((preserve_access_index));
 
 /* Only the two fields the TTL read needs, declared partially and with
@@ -234,6 +325,45 @@ struct {
     __uint(max_entries, RING_BYTES);
 } events SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, LIFE_RING_BYTES);
+} lives SEC(".maps");
+
+/* Processes the OOM killer has chosen, until their exit claims the mark. LRU
+   because a victim that never reaches sched_process_exit would stay forever. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 256);
+    __type(key, __u32);
+    __type(value, __u8);
+} oom_victims SEC(".maps");
+
+/* A process signalled or flipping its capabilities in a loop would crowd births
+   and deaths out of the lives ring (one signal to itself in a loop: 6 000 a
+   second): each process is told LIFE_BURST of each kind at once and one more every
+   LIFE_REFILL_NS. A burst holds a unit's start (setresgid, setgroups, setresuid,
+   execve) and a stop (TERM, then KILL). */
+#define LIFE_BURST 32
+#define LIFE_REFILL_NS (250ULL * 1000 * 1000)
+
+struct life_budget_key {
+    __u32 tgid;
+    __u32 kind;
+};
+
+struct life_budget {
+    __u64 at_ns;
+    __u64 tokens;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 4096);
+    __type(key, struct life_budget_key);
+    __type(value, struct life_budget);
+} life_budgets SEC(".maps");
+
 /* Client IPv4 address (network byte order) -> arriving TTL. LRU rather than
    plain hash: the key space is every address that ever connects, and the
    oldest peer is the right one to forget. Read by userspace on an interval,
@@ -278,6 +408,28 @@ static __always_inline void count_drop(void)
     __u64 *value = bpf_map_lookup_elem(&drops, &key);
     if (value)
         __sync_fetch_and_add(value, 1);
+}
+
+/* Not atomic: two CPUs telling of one process at once may both spend a token. */
+static __always_inline int life_spend(__u32 tgid, __u32 kind, __u64 now)
+{
+    struct life_budget_key key = {.tgid = tgid, .kind = kind};
+    struct life_budget *budget = bpf_map_lookup_elem(&life_budgets, &key);
+    if (!budget) {
+        struct life_budget fresh = {.at_ns = now, .tokens = LIFE_BURST - 1};
+        bpf_map_update_elem(&life_budgets, &key, &fresh, BPF_ANY);
+        return 1;
+    }
+    __u64 earned = (now - budget->at_ns) / LIFE_REFILL_NS;
+    if (earned) {
+        __u64 tokens = budget->tokens + earned;
+        budget->tokens = tokens > LIFE_BURST ? LIFE_BURST : tokens;
+        budget->at_ns += earned * LIFE_REFILL_NS;
+    }
+    if (!budget->tokens)
+        return 0;
+    budget->tokens--;
+    return 1;
 }
 
 static __always_inline void capture_arg(__u32 tid, __u8 kind, __u64 start_ns,
@@ -557,6 +709,205 @@ int BPF_KPROBE(trace_conn_request, void *rsk_ops, void *af_ops,
     fresh.last_ns = now;
     fresh.connections = 1;
     bpf_map_update_elem(&peer_distance, &saddr, &fresh, BPF_ANY);
+    return 0;
+}
+
+/* A new process; a new thread shares its process's life and is skipped. Raw,
+   because the start times a life is named by are on the tasks, and the
+   classic tracepoint's record carries only pids and comm. */
+SEC("raw_tracepoint/sched_process_fork")
+int trace_process_fork(struct bpf_raw_tracepoint_args *ctx)
+{
+    struct task_struct *child = (struct task_struct *)ctx->args[1];
+    __s32 pid = BPF_CORE_READ(child, pid);
+    if (pid != BPF_CORE_READ(child, tgid) || (BPF_CORE_READ(child, flags) & PF_KTHREAD))
+        return 0;
+
+    struct life_event *event = bpf_ringbuf_reserve(&lives, sizeof(*event), 0);
+    if (!event) {
+        count_drop();
+        return 0;
+    }
+    __builtin_memset(event, 0, sizeof(*event));
+    event->at_ns = bpf_ktime_get_ns();
+    event->kind = LIFE_FORK;
+    event->pid = pid;
+    /* real_parent rather than the forking task: CLONE_PARENT makes a sibling */
+    struct task_struct *parent = BPF_CORE_READ(child, real_parent);
+    event->ppid = BPF_CORE_READ(parent, tgid);
+    event->start_boottime_ns = BPF_CORE_READ(child, start_boottime);
+    event->parent_start_boottime_ns = BPF_CORE_READ(parent, group_leader, start_boottime);
+    event->uid = (__u32)bpf_get_current_uid_gid();
+    event->cgroup_id = bpf_get_current_cgroup_id();
+    bpf_get_current_comm(event->comm, sizeof(event->comm));
+    bpf_ringbuf_submit(event, 0);
+    return 0;
+}
+
+/* Fires in every exiting thread, after do_exit has counted this one out of
+   signal->live: zero means no thread of the process remains. Two threads
+   dying at once can both read zero, so a death may arrive twice. The status is
+   the one wait() would return. */
+SEC("tracepoint/sched/sched_process_exit")
+int trace_process_exit(void *ctx)
+{
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    if ((BPF_CORE_READ(task, flags) & PF_KTHREAD) || BPF_CORE_READ(task, signal, live.counter) != 0)
+        return 0;
+
+    struct life_event *event = bpf_ringbuf_reserve(&lives, sizeof(*event), 0);
+    if (!event) {
+        count_drop();
+        return 0;
+    }
+    __builtin_memset(event, 0, sizeof(*event));
+    __u32 tgid = BPF_CORE_READ(task, tgid);
+    event->at_ns = bpf_ktime_get_ns();
+    event->kind = LIFE_EXIT;
+    event->pid = tgid;
+    event->ppid = BPF_CORE_READ(task, real_parent, tgid);
+    event->start_boottime_ns = BPF_CORE_READ(task, group_leader, start_boottime);
+    if (BPF_CORE_READ(task, signal, flags) & SIGNAL_GROUP_EXIT)
+        event->exit_code = BPF_CORE_READ(task, signal, group_exit_code);
+    else
+        event->exit_code = BPF_CORE_READ(task, group_leader, exit_code);
+    if (bpf_map_lookup_elem(&oom_victims, &tgid)) {
+        event->oom = 1;
+        bpf_map_delete_elem(&oom_victims, &tgid);
+    }
+    event->uid = (__u32)bpf_get_current_uid_gid();
+    event->cgroup_id = bpf_get_current_cgroup_id();
+    bpf_get_current_comm(event->comm, sizeof(event->comm));
+    bpf_ringbuf_submit(event, 0);
+    return 0;
+}
+
+/* pid is the first field after the common header on 5.15 and on 6.8, which
+   appends the victim's memory and uid behind it. */
+struct mark_victim_ctx {
+    struct trace_entry common;
+    __s32 pid;
+};
+
+SEC("tracepoint/oom/mark_victim")
+int trace_oom_victim(struct mark_victim_ctx *ctx)
+{
+    __u32 pid = (__u32)ctx->pid;
+    __u8 marked = 1;
+    bpf_map_update_elem(&oom_victims, &pid, &marked, BPF_ANY);
+    return 0;
+}
+
+/* The signals that end, stop or steer a process. Left out: SIGCHLD, which every
+   death sends its parent, the clock and I/O signals the kernel raises on its own
+   (ALRM, URG, VTALRM, PROF, WINCH, IO) and the realtime ones runtimes pass between
+   their own threads. */
+#define UNTOLD_SIGNALS ((1U << 14) | (1U << 17) | (1U << 23) | (1U << 26) | (1U << 27) | (1U << 28) | (1U << 29))
+#define TRACE_SIGNAL_DELIVERED 0
+#define SI_KERNEL 0x80
+
+/* A signal as it is generated, for the process it is meant for. Raw, because the
+   classic record names the target by its thread's pid alone and the sender not at
+   all: the life of each is on the tasks. current is the sender only where si_code
+   says a process asked (kill, tgkill, sigqueue); userspace decides. */
+SEC("raw_tracepoint/signal_generate")
+int trace_signal(struct bpf_raw_tracepoint_args *ctx)
+{
+    int sig = (int)ctx->args[0];
+    if (sig <= 0 || sig >= 32 || ((UNTOLD_SIGNALS >> sig) & 1) || (int)ctx->args[4] != TRACE_SIGNAL_DELIVERED)
+        return 0;
+    struct task_struct *task = (struct task_struct *)ctx->args[2];
+    if (BPF_CORE_READ(task, flags) & PF_KTHREAD)
+        return 0;
+    __u32 tgid = BPF_CORE_READ(task, tgid);
+    __u64 now = bpf_ktime_get_ns();
+    if (!life_spend(tgid, LIFE_SIGNAL, now))
+        return 0;
+
+    struct life_event *event = bpf_ringbuf_reserve(&lives, sizeof(*event), 0);
+    if (!event) {
+        count_drop();
+        return 0;
+    }
+    __builtin_memset(event, 0, sizeof(*event));
+    event->at_ns = now;
+    event->kind = LIFE_SIGNAL;
+    struct task_struct *leader = BPF_CORE_READ(task, group_leader);
+    event->pid = tgid;
+    event->ppid = BPF_CORE_READ(task, real_parent, tgid);
+    event->start_boottime_ns = BPF_CORE_READ(leader, start_boottime);
+    event->uid = BPF_CORE_READ(task, real_cred, uid.val);
+    event->cgroup_id = BPF_CORE_READ(task, cgroups, dfl_cgrp, kn, id);
+    BPF_CORE_READ_STR_INTO(&event->comm, leader, comm);
+    event->signal = sig;
+    /* SEND_SIG_NOINFO and SEND_SIG_PRIV are 0 and 1 in place of a pointer; si_code
+       is the third int of siginfo, which is user ABI */
+    __u64 info = ctx->args[1];
+    if (info == 1)
+        event->si_code = SI_KERNEL;
+    else if (info > 1)
+        bpf_probe_read_kernel(&event->si_code, sizeof(event->si_code), (const void *)(info + 8));
+    struct task_struct *sender = (struct task_struct *)bpf_get_current_task();
+    event->sender_pid = BPF_CORE_READ(sender, tgid);
+    event->sender_start_boottime_ns = BPF_CORE_READ(sender, group_leader, start_boottime);
+    bpf_get_current_comm(event->sender_comm, sizeof(event->sender_comm));
+    bpf_ringbuf_submit(event, 0);
+    return 0;
+}
+
+/* Every change of credentials passes here: the set*id calls, an execve of a set-id
+   or file-capability binary, capset, a new user namespace. Credentials are a
+   thread's; a process's change is its main thread's, which glibc and Go make every
+   other thread follow, and exec's commit runs once the exec'ing thread leads. An
+   exec that changes nothing commits all the same and is dropped here. */
+SEC("kprobe/commit_creds")
+int BPF_KPROBE(trace_commit_creds, struct cred *new)
+{
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    __u32 tgid = pid_tgid >> 32;
+    __u32 tid = (__u32)pid_tgid;
+    if (tid != tgid)
+        return 0;
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    if (BPF_CORE_READ(task, flags) & PF_KTHREAD)
+        return 0;
+    const struct cred *old = BPF_CORE_READ(task, real_cred);
+    __u32 before[4] = {BPF_CORE_READ(old, uid.val), BPF_CORE_READ(old, euid.val),
+                       BPF_CORE_READ(old, gid.val), BPF_CORE_READ(old, egid.val)};
+    __u32 after[4] = {BPF_CORE_READ(new, uid.val), BPF_CORE_READ(new, euid.val),
+                      BPF_CORE_READ(new, gid.val), BPF_CORE_READ(new, egid.val)};
+    __u64 caps_before = 0, caps_after = 0;
+    bpf_core_read(&caps_before, sizeof(caps_before), &old->cap_permitted);
+    bpf_core_read(&caps_after, sizeof(caps_after), &new->cap_permitted);
+    if (before[0] == after[0] && before[1] == after[1] && before[2] == after[2] &&
+        before[3] == after[3] && caps_before == caps_after)
+        return 0;
+    __u64 now = bpf_ktime_get_ns();
+    if (!life_spend(tgid, LIFE_CREDS, now))
+        return 0;
+
+    struct life_event *event = bpf_ringbuf_reserve(&lives, sizeof(*event), 0);
+    if (!event) {
+        count_drop();
+        return 0;
+    }
+    __builtin_memset(event, 0, sizeof(*event));
+    event->at_ns = now;
+    event->kind = LIFE_CREDS;
+    event->pid = tgid;
+    event->ppid = BPF_CORE_READ(task, real_parent, tgid);
+    event->start_boottime_ns = BPF_CORE_READ(task, group_leader, start_boottime);
+    event->uid = before[0];
+    event->cgroup_id = bpf_get_current_cgroup_id();
+    bpf_get_current_comm(event->comm, sizeof(event->comm));
+    __builtin_memcpy(event->ids_before, before, sizeof(before));
+    __builtin_memcpy(event->ids_after, after, sizeof(after));
+    event->caps_before = caps_before;
+    event->caps_after = caps_after;
+    struct inflight_value *call = bpf_map_lookup_elem(&inflight, &tid);
+    if (call)
+        event->call_nr = call->nr;
+    bpf_ringbuf_submit(event, 0);
     return 0;
 }
 
