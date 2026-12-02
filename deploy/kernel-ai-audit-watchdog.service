@@ -1,0 +1,25 @@
+# Re-arms the kernel audit feed and reports when it goes quiet.
+# Install: sudo cp deploy/audit_feed_watchdog.sh /usr/local/sbin/audit-feed-watchdog
+#          sudo chmod 755 /usr/local/sbin/audit-feed-watchdog
+#          sudo cp deploy/kernel-ai-audit-watchdog.{service,timer} /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai-audit-watchdog.timer
+
+[Unit]
+Description=Kernel AI - kernel audit feed watchdog
+Documentation=file:///opt/ring0/kernel-ai/deploy/siem/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/audit-feed-watchdog
+# It needs CAP_AUDIT_CONTROL to flip the switch back on, and nothing else.
+CapabilityBoundingSet=CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native

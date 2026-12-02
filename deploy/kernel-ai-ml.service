@@ -1,0 +1,74 @@
+# Systemd: Stage 1 ML anomaly detector (kernel_ai.ml worker).
+# Runs as its OWN process, isolated from the Flask/Gunicorn service so a fault
+# here can never block or crash the web app. MemoryMax (cgroups) guarantees it
+# can never starve a small (e.g. 2GB) host — if it hits the cap, only the worker
+# is killed and restarted; PROD keeps serving.
+#
+# Install:
+#   sudo cp deploy/kernel-ai-ml.service /etc/systemd/system/kernel-ai-ml.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai-ml
+#   journalctl -u kernel-ai-ml -f
+
+[Unit]
+Description=Kernel AI - Stage 1 ML anomaly detector
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/ring0/kernel-ai
+Environment=PATH=/opt/ring0/kernel-ai/venv/bin:/usr/local/bin:/usr/bin
+Environment=LOG_FORMAT=json
+Environment=LOG_LEVEL=INFO
+Environment=LOG_SERVICE_NAME=kernel-ai-ml
+
+# Optional overrides (DSN, STAGE4, SEQ_SOURCE=socket for Stage 6, …).
+# Missing file is OK (- prefix). Example for Stage 6 L2:
+#   KERNEL_AI_ML_STAGE4=true
+#   KERNEL_AI_ML_SEQ_SOURCE=socket
+#   KERNEL_AI_ML_SEQ_SOCKET=/run/kernel-ai/ml-syscall.sock
+EnvironmentFile=-/etc/kernel-ai/ml.env
+
+# Postgres connection. LOCAL DEV default is baked into config.py; on PROD set the
+# managed/remote DSN in ml.env (host-2). Keep credentials out of git.
+
+ExecStart=/opt/ring0/kernel-ai/venv/bin/python -m kernel_ai.ml
+
+# --- Stage 4 capabilities (DISABLED by default on PROD) ---
+# The syscall-sequence detector reads /proc/<pid>/syscall system-wide. Those
+# files are mode 0400 owned by each process's user, so a non-root worker would
+# need BOTH of these capabilities to introspect other users' processes:
+#   CAP_DAC_READ_SEARCH - open the 0400 procfs files of other users
+#   CAP_SYS_PTRACE      - pass the ptrace_may_access() read check on the content
+#
+# We intentionally do NOT grant them here: CAP_DAC_READ_SEARCH lets the worker
+# read ANY file on the host, which is too broad for a public PROD box. Without
+# the caps the worker only sees its own processes and Stage 4 stays harmlessly
+# dormant (it never accumulates enough vocabulary to build a profile), while
+# Stages 1-3 work unchanged.
+#
+# To enable Stage 4 on a host where reading all files is acceptable (e.g. an
+# isolated dev box), uncomment the two lines below and restart the unit:
+# AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+# CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+#
+# The real fix for PROD is an L2 collector running as its own unit
+# (deploy/kernel-ai-ml-syscall-collector.service) with
+# KERNEL_AI_ML_SEQ_SOURCE=socket on this worker — see
+# docs/ML_STAGE6_L2_COLLECTOR.md. Do NOT grant DAC/PTRACE here.
+
+# --- Resource guard rails (the whole point of a separate unit) ---
+# Stage 1 alone needs ~80M; the cap leaves headroom for Stage 2 (the worker
+# loads a scikit-learn IsolationForest for second-opinion scoring).
+MemoryMax=500M
+MemoryHigh=420M
+CPUWeight=20
+Nice=10
+
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

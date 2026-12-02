@@ -217,6 +217,9 @@ class MLConfig:
     # Heartbeat of the raw window score (no anomaly attached): lets the thresholds
     # above be derived from the live distribution of a given host.
     stage8_log_every_sec: float = _env_float("KERNEL_AI_ML_STAGE8_LOG_EVERY_SEC", 60.0)
+    # Processes the per-call judge keeps a window for; the least recent goes first.
+    # The broker keeps as many strands.
+    stage8_judge_lanes: int = _env_int("KERNEL_AI_ML_STAGE8_JUDGE_LANES", 4096)
 
     # --- Stage 9 (HTTP attempt model + success join) ---
     # Default OFF: do not emit on PROD until offline metrics exist.

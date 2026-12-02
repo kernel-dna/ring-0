@@ -1,0 +1,15 @@
+## kernel-ai — PROD-lean SYSCALL audit rules
+## Only what the SIEM ships (filebeat modules.d/auditd.yml): exec, privilege
+## changes, memory tampering, fileless payloads. exec also keeps
+## deploy/audit_feed_watchdog.sh fed; it warns after 30 min without a write.
+## No connect/accept/bind, clone or rename: nothing reads them since Stage 4
+## moved to the eBPF sensor, and they were ~85% of all audit events.
+## Full set: deploy/audit/ml-syscall.rules
+##
+## Install:
+##   sudo cp deploy/audit/ml-syscall.rules.prod-lean /etc/audit/rules.d/ml-syscall.rules
+##   sudo augenrules --load
+
+-a always,exit -F arch=b64 -S execve,execveat -k ml_syscall
+-a always,exit -F arch=b64 -S setuid,setreuid,setresuid,setgid,setregid,setresgid -k ml_syscall
+-a always,exit -F arch=b64 -S ptrace,process_vm_writev,memfd_create,userfaultfd -k ml_syscall

@@ -79,6 +79,17 @@ def kernel_events():
         if since_seq is None or limit is None:
             raise ValueError("since_seq and limit must be integers")
         stream = request.args.get("stream", "latency").strip()
+        at = request.args.get("at", "").strip()
+        if at:
+            if stream != "security":
+                raise ValueError("only the security stream is recorded for playback")
+            return {
+                "timestamp": datetime.now().isoformat(),
+                **kernel_events_service.get_tape(
+                    at, request.args.get("seconds", "10"),
+                    request.args.get("limit", str(kernel_events_service.TAPE_EVENTS_MAX)),
+                ),
+            }
         alert = request.args.get("alert", "").strip()
         if alert:
             if stream != "security":
@@ -226,6 +237,21 @@ def runqueue():
     return api_json(_payload)
 
 
+def organism():
+    """Each unit's CPU and pressure from cgroup v2, by its role: body, nervous system, stimulus;
+    with ?unit=, that unit's ring 0 share and what the kernel holds or moves for it."""
+
+    def _payload():
+        from kernel_ai.services import organism as organism_service
+
+        unit = request.args.get("unit", "").strip()
+        if unit:
+            return {"timestamp": datetime.now().isoformat(), **organism_service.anatomy(unit)}
+        return {"timestamp": datetime.now().isoformat(), **organism_service.vitals()}
+
+    return api_json(_payload, exception_statuses=[(ValueError, 400)])
+
+
 def slabinfo():
     """Observed occupancy of the machine's kernel object caches."""
 
@@ -346,7 +372,11 @@ def siem_alerts():
             limit = int(request.args.get("limit", 120))
         except (TypeError, ValueError):
             limit = 120
-        return _siem.get_siem_alerts(hours=hours, limit=limit)
+        try:
+            until = float(request.args["until"]) if request.args.get("until") else None
+        except (TypeError, ValueError):
+            until = None
+        return _siem.get_siem_alerts(hours=hours, limit=limit, until=until)
 
     return api_json(_payload)
 
@@ -360,28 +390,8 @@ def ml_anomalies():
     """
 
     def _payload():
-        from kernel_ai.standby import ml_enabled
-
-        if not ml_enabled():
-            return {
-                "timestamp": datetime.now().isoformat(),
-                "since_seconds": 120,
-                "count": 0,
-                "anomalies": [],
-                "available": False,
-                "reason": "disabled",
-            }
-        try:
-            from kernel_ai.ml.config import MLConfig
-            from kernel_ai.ml.store import fetch_recent_anomalies
-        except ImportError:
-            return {
-                "timestamp": datetime.now().isoformat(),
-                "since_seconds": 120,
-                "count": 0,
-                "anomalies": [],
-                "available": False,
-            }
+        from kernel_ai.ml.config import MLConfig
+        from kernel_ai.ml.store import fetch_recent_anomalies
 
         try:
             since = int(request.args.get("since_seconds", 120))
@@ -417,28 +427,8 @@ def ml_drift():
     def _payload():
         import os
 
-        from kernel_ai.standby import ml_enabled
-
-        if not ml_enabled():
-            return {
-                "timestamp": datetime.now().isoformat(),
-                "available": False,
-                "reason": "disabled",
-                "model_age_sec": None,
-                "latest": None,
-                "history": [],
-            }
-        try:
-            from kernel_ai.ml.config import MLConfig
-            from kernel_ai.ml.store import fetch_drift_status
-        except ImportError:
-            return {
-                "timestamp": datetime.now().isoformat(),
-                "available": False,
-                "model_age_sec": None,
-                "latest": None,
-                "history": [],
-            }
+        from kernel_ai.ml.config import MLConfig
+        from kernel_ai.ml.store import fetch_drift_status
 
         try:
             history = int(request.args.get("history", 48))

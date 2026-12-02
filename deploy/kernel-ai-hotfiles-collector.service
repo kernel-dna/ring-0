@@ -1,0 +1,30 @@
+[Unit]
+Description=kernel-ai hot-files collector (read-only, system-wide /proc/*/io for LIVE WRITERS viz)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=HOTFILES_OUT=/run/kernel-ai/hotfiles.json
+Environment=HOTFILES_INTERVAL=1.5
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0755
+# /run/kernel-ai is shared with the sched/crypto collectors; don't remove on stop.
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/hot_files_collector.py
+Restart=always
+RestartSec=3
+Nice=10
+# Read-only: only reads procfs. No BPF, no kernel writes.
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

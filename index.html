@@ -9,6 +9,7 @@
     <meta name="keywords" content="Linux Architecture, protection ring, ring 0, Kernel AI, Linux kernel architecture, Linux system architecture, Linux architecture visualization, Linux kernel internals, Linux architecture learning, interactive Linux architecture, Linux kernel components, system calls visualization, Linux architecture diagram, Linux learning tool, kernel architecture study">
     <meta name="author" content="Aleksei Fedorov">
     <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://ring-0.sh/">
 
     <!-- Favicon / Icons -->
     <link rel="icon" href="/favicon.ico" sizes="any">
@@ -31,13 +32,12 @@
     <meta property="twitter:image" content="https://ring-0.sh/static/images/009.png">
 
     <!-- External libraries -->
-    <script src="https://d3js.org/d3.v7.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <script src="/static/vendor/d3/d3-7.9.2.min.js?v=912111098e"></script>
+    <script src="/static/vendor/three/three-r128.min.js?v=9274bbcec8"></script>
+    <link href="/static/vendor/share-tech-mono/share-tech-mono.css?v=4a5007c9d1" rel="stylesheet">
 
     <!-- Styles -->
-    <link rel="stylesheet" href="/static/css/main.css?v=34">
+    <link rel="stylesheet" href="/static/css/main.css?v=9f89798d4b">
 </head>
 <body>
     <!-- ================= SEO CONTENT (INDEXED BY GOOGLE) ================= -->
@@ -76,6 +76,18 @@
         inside Ring 0 in real time.
     </p>
 
+    <h2>Linux Kernel Subsystems</h2>
+    <ul>
+        <li><a href="/kernel-dna">Kernel DNA &ndash; live syscalls as a DNA helix, with machine-learning anomaly detection</a></li>
+        <li><a href="/linux-processes-subsystem">Linux processes kernel subsystem</a></li>
+        <li><a href="/linux-memory-subsystem">Linux memory kernel subsystem</a></li>
+        <li><a href="/linux-filesystem-subsystem">Linux filesystem kernel subsystem &ndash; VFS, ext4, page cache</a></li>
+        <li><a href="/linux-network-subsystem">Linux network stack &ndash; TCP/IP, BBR, Netfilter</a></li>
+        <li><a href="/linux-security-subsystem">Linux security kernel subsystem</a></li>
+        <li><a href="/linux-crypto-subsystem">Linux crypto kernel subsystem</a></li>
+        <li><a href="/linux-devices-subsystem">Linux device subsystem &ndash; device model, sysfs, udev, drivers</a></li>
+    </ul>
+
 </section>
 
 <!-- ================= APPLICATION UI ================= -->
@@ -85,41 +97,41 @@
 </div>
 
 <!-- ================= SCRIPTS ================= -->
-    <script src="/static/js/safe-utils.js?v=6"></script>
-    <script src="/static/js/frontend-logger.js?v=2"></script>
-    <script src="/static/js/syscalls.js?v=20"></script>
-    <script src="/static/js/syscall-card.js?v=2"></script>
-    <script src="/static/js/runqueue-card.js?v=2"></script>
-    <script src="/static/js/wakeups-card.js?v=15"></script>
-    <script src="/static/js/slub-card.js?v=2"></script>
-    <script src="/static/js/subsystem-focus.js?v=10"></script>
-    <script src="/static/js/irq-ui.js?v=9"></script>
-    <script src="/static/js/irq-card.js?v=6"></script>
-    <script src="/static/js/irq-history-card.js?v=1"></script>
-    <script src="/static/js/threads-card.js?v=5"></script>
-    <script src="/static/js/memory-card.js?v=6"></script>
-    <script src="/static/js/waits-card.js?v=4"></script>
-    <script src="/static/js/sockets-card.js?v=1"></script>
-    <script src="/static/js/flow-card.js?v=20"></script>
-    <script src="/static/js/flow-history-card.js?v=1"></script>
-    <script src="/static/js/history-card.js?v=2"></script>
-    <script src="/static/js/ipc-ui.js?v=9"></script>
-    <script src="/static/js/flow-ui.js?v=9"></script>
-    <script src="/static/js/namespace-card.js?v=9"></script>
-    <script src="/static/js/isolation-ui.js?v=29"></script>
-    <script src="/static/js/process-files-ui.js?v=1"></script>
-    <script src="/static/js/ui-chrome.js?v=4"></script>
-    <script src="/static/js/active-connections.js?v=9"></script>
-    <script src="/static/js/nginx_files.js?v=7"></script>
-    <script src="/static/js/right-semicircle-menu.js?v=56"></script>
-    <script src="/static/js/kernel-dna.js?v=50"></script>
-    <script src="/static/js/network-stack.js?v=83"></script>
-    <script src="/static/js/devices-belt.js?v=25"></script>
-    <script src="/static/js/aes-ref.js?v=3"></script>
-    <script src="/static/js/crypto-belt.js?v=61"></script>
-    <script src="/static/js/security-belt.js?v=13"></script>
-    <script src="/static/js/filesystem-map.js?v=20"></script>
-    <script src="/static/js/kernel-context-menu.js?v=29"></script>
+    <script src="/static/dist/safe-utils.js?v=c3dc723e31"></script>
+    <script src="/static/js/frontend-logger.js?v=6c4a6d21cf"></script>
+    <script src="/static/js/syscalls.js?v=61337cbd13"></script>
+    <script src="/static/js/syscall-card.js?v=1dbe75257d"></script>
+    <script src="/static/js/runqueue-card.js?v=4a00fa8cc1"></script>
+    <script src="/static/js/wakeups-card.js?v=de70b742f2"></script>
+    <script src="/static/js/slub-card.js?v=fa998c71b0"></script>
+    <script src="/static/js/subsystem-focus.js?v=31c158d164"></script>
+    <script src="/static/js/irq-ui.js?v=9239b32d63"></script>
+    <script src="/static/js/irq-card.js?v=e0f027d1a8"></script>
+    <script src="/static/js/irq-history-card.js?v=15fd4b46a3"></script>
+    <script src="/static/js/threads-card.js?v=19b74d6cb6"></script>
+    <script src="/static/js/memory-card.js?v=5f24ffaab5"></script>
+    <script src="/static/js/waits-card.js?v=445ebdd8e5"></script>
+    <script src="/static/js/sockets-card.js?v=31d47d50bd"></script>
+    <script src="/static/js/flow-card.js?v=b1cd16c558"></script>
+    <script src="/static/js/flow-history-card.js?v=efee883c87"></script>
+    <script src="/static/js/history-card.js?v=ca5a798bac"></script>
+    <script src="/static/js/ipc-ui.js?v=c7753dbd52"></script>
+    <script src="/static/js/flow-ui.js?v=404a0ba3b2"></script>
+    <script src="/static/js/namespace-card.js?v=03a5d113a6"></script>
+    <script src="/static/js/isolation-ui.js?v=7056380552"></script>
+    <script src="/static/js/process-files-ui.js?v=2beefe9e48"></script>
+    <script src="/static/js/ui-chrome.js?v=952ef2b594"></script>
+    <script src="/static/js/active-connections.js?v=aebbafae6f"></script>
+    <script src="/static/js/nginx_files.js?v=5e966ed4fb"></script>
+    <script src="/static/js/right-semicircle-menu.js?v=6dd6fb99de"></script>
+    <script src="/static/js/kernel-dna.js?v=890cec5f38"></script>
+    <script src="/static/js/network-stack.js?v=9cc6c2e511"></script>
+    <script src="/static/js/devices-belt.js?v=060e697a37"></script>
+    <script src="/static/js/aes-ref.js?v=7f19104bb6"></script>
+    <script src="/static/js/crypto-belt.js?v=4b99253d6c"></script>
+    <script src="/static/js/security-belt.js?v=6834a3f15d"></script>
+    <script src="/static/js/filesystem-map.js?v=a6a9398ee9"></script>
+    <script src="/static/js/kernel-context-menu.js?v=4c4c668a2f"></script>
     <script>
         // Debug: Check if classes are loaded
         debugLog('🔍 RightSemicircleMenuManager class loaded:', typeof RightSemicircleMenuManager);
@@ -129,16 +141,15 @@
             console.error('❌ RightSemicircleMenuManager class NOT loaded!');
         }
     </script>
-    <script src="/static/js/kernel-mechanisms.js?v=5"></script>
-    <script src="/static/js/kernel-trace-lens.js?v=2"></script>
-    <script src="/static/js/trace-context-workbench.js?v=8"></script>
-    <script src="/static/js/execution-context-dial.js?v=3"></script>
-    <script src="/static/js/system-call-gate.js?v=1"></script>
-    <script src="/static/js/kernel-throughput-circuit.js?v=27"></script>
-    <script src="/static/js/lockdep-game.js?v=2"></script>
-    <script src="/static/js/connection-device.js?v=3"></script>
-    <script src="/static/js/kernel-atlas-poc.js?v=2"></script>
-    <script src="/static/js/main.js?v=270"></script>
-    <script src="/static/js/kernel-tape.js?v=42"></script>
+    <script src="/static/js/kernel-mechanisms.js?v=6d63013542"></script>
+    <script src="/static/js/kernel-trace-lens.js?v=4b0a1f3a70"></script>
+    <script src="/static/js/trace-context-workbench.js?v=2254186327"></script>
+    <script src="/static/js/execution-context-dial.js?v=a261a7494c"></script>
+    <script src="/static/js/system-call-gate.js?v=9c8e126c07"></script>
+    <script src="/static/js/kernel-throughput-circuit.js?v=1cbd480356"></script>
+    <script src="/static/js/connection-device.js?v=ba2a89333b"></script>
+    <script src="/static/js/kernel-atlas-poc.js?v=92d37b90e9"></script>
+    <script src="/static/js/main.js?v=ae4b8eb2a4"></script>
+    <script src="/static/js/kernel-tape.js?v=aa32bcda2b"></script>
 </body>
 </html>

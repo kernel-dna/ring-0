@@ -1,0 +1,26 @@
+[Unit]
+Description=kernel-ai EEVDF sched_debug collector (read-only, for SCHEDULER viz)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=SCHED_DEBUG_OUT=/run/kernel-ai/sched_debug.json
+Environment=SCHED_DEBUG_INTERVAL=1.5
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0755
+# /run/kernel-ai is shared with the crypto collector; don't remove it on stop.
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/sched_debug_collector.py
+Restart=always
+RestartSec=3
+Nice=5
+# Read-only: only needs to read root-owned debugfs. No BPF, no kernel writes.
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/sys/kernel/debug/sched
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" fill="none">
+  <title>0: A>1KB85 (event log) <0?8BAO 2 ?>;O Elastic ECS  user login</title>
+  <desc>Editable vector for Figma import. Text is real &lt;text&gt; nodes.</desc>
+
+  <!-- Background -->
+  <rect width="1440" height="900" fill="#F7F8FA"/>
+
+  <!-- Title -->
+  <text x="40" y="42" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="22" font-weight="700" fill="#1A1A1A">0: A>1KB85 (event log) <0?8BAO 2 ?>;O Elastic ECS</text>
+  <text x="40" y="68" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" fill="#5C6B7A">@8<5@: A>1KB85 2E>40 ?>;L7>20B5;O (user login)</text>
+
+  <!-- ========== Column headers ========== -->
+  <!-- Col 1 -->
+  <rect x="40" y="90" width="220" height="36" rx="8" fill="#EEF2FF"/>
+  <text x="52" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#3730A3">1. Application / Source</text>
+
+  <!-- Col 2 -->
+  <rect x="280" y="90" width="320" height="36" rx="8" fill="#DBEAFE"/>
+  <text x="292" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#1E40AF">2. Event Log (raw)</text>
+
+  <!-- Col 3 -->
+  <rect x="620" y="90" width="300" height="36" rx="8" fill="#FEF3C7"/>
+  <text x="632" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#92400E">3. Parsing &amp; Mapping</text>
+
+  <!-- Col 4 -->
+  <rect x="940" y="90" width="320" height="36" rx="8" fill="#D1FAE5"/>
+  <text x="952" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#065F46">4. Elastic ECS Document</text>
+
+  <!-- ========== Col 1 body ========== -->
+  <rect x="40" y="140" width="220" height="200" rx="12" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <rect x="56" y="156" width="40" height="40" rx="8" fill="#EEF2FF"/>
+  <text x="68" y="182" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" fill="#3730A3">�</text>
+  <text x="108" y="172" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#111827">auth-service</text>
+  <text x="108" y="190" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" fill="#6B7280">5=5@8@C5B A>1KB85</text>
+
+  <rect x="40" y="360" width="220" height="170" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="56" y="384" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E">>=B5:AB 35=5@0F88</text>
+  <text x="56" y="408" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#374151">Trace ID: 4bf92f35&4736</text>
+  <text x="56" y="426" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#374151">Span ID: 00f067aa0ba902b7</text>
+  <text x="56" y="444" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#374151">Service: auth-service</text>
+  <text x="56" y="462" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#374151">Environment: production</text>
+  <text x="56" y="480" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#374151">Version: 1.12.0</text>
+
+  <!-- Arrow 1�2 -->
+  <path d="M268 240 H276" stroke="#9CA3AF" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- ========== Col 2 raw JSON ========== -->
+  <rect x="280" y="140" width="320" height="390" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="296" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E40AF">JSON ;>3 >B ?@8;>65=8O</text>
+  <text x="296" y="186" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">{</text>
+  <text x="304" y="204" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"timestamp": "2025-05-20T10:15:30.123Z",</text>
+  <text x="304" y="220" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"level": "INFO",</text>
+  <text x="304" y="236" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"event": "user_login",</text>
+  <text x="304" y="252" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"message": "User successfully logged in",</text>
+  <text x="304" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"user_id": "u12345",</text>
+  <text x="304" y="284" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"username": "j.doe@example.com",</text>
+  <text x="304" y="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"source_ip": "203.0.113.45",</text>
+  <text x="304" y="316" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"user_agent": "Mozilla/5.0&",</text>
+  <text x="304" y="332" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"result": "success",</text>
+  <text x="304" y="348" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"auth_method": "password",</text>
+  <text x="304" y="364" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"session_id": "sess_9f8e7d6c5b",</text>
+  <text x="304" y="380" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"trace_id": "4bf92f35&4736",</text>
+  <text x="304" y="396" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"span_id": "00f067aa0ba902b7",</text>
+  <text x="304" y="412" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"service": "auth-service",</text>
+  <text x="304" y="428" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"env": "production",</text>
+  <text x="304" y="444" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">"version": "1.12.0"</text>
+  <text x="296" y="464" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#1F2937">}</text>
+
+  <!-- ========== Col 3 mapping ========== -->
+  <rect x="620" y="140" width="300" height="390" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="636" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#92400E">>38G5A:89 <0??8=3 2 Elastic ECS</text>
+
+  <!-- mapping rows as grouped text -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#374151">
+    <text x="636" y="190">timestamp  �  @timestamp</text>
+    <text x="636" y="208">level  �  log.level</text>
+    <text x="636" y="226">event  �  event.action</text>
+    <text x="636" y="244">message  �  message</text>
+    <text x="636" y="262">user_id  �  user.id</text>
+    <text x="636" y="280">username  �  user.name</text>
+    <text x="636" y="298">source_ip  �  source.ip</text>
+    <text x="636" y="316">user_agent  �  user_agent.original</text>
+    <text x="636" y="334">result  �  event.outcome</text>
+    <text x="636" y="352">auth_method  �  authentication.method</text>
+    <text x="636" y="370">session_id  �  session.id</text>
+    <text x="636" y="388">trace_id  �  trace.id</text>
+    <text x="636" y="406">span_id  �  span.id</text>
+    <text x="636" y="424">service  �  service.name</text>
+    <text x="636" y="442">env  �  service.environment</text>
+    <text x="636" y="460">version  �  service.version</text>
+  </g>
+
+  <!-- ========== Col 4 ECS doc ========== -->
+  <rect x="940" y="140" width="320" height="390" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="956" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#065F46">>:C<5=B 2 Elasticsearch (ECS)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#064E3B">
+    <text x="956" y="186">{</text>
+    <text x="964" y="202">"@timestamp": "2025-05-20T10:15:30.123Z",</text>
+    <text x="964" y="218">"log": { "level": "info" },</text>
+    <text x="964" y="234">"event": {</text>
+    <text x="972" y="250">"action": "user_login",</text>
+    <text x="972" y="266">"outcome": "success",</text>
+    <text x="972" y="282">"category": ["authentication"],</text>
+    <text x="972" y="298">"type": ["access"]</text>
+    <text x="964" y="314">},</text>
+    <text x="964" y="330">"user": { "id": "u12345", "name": "j.doe@&" },</text>
+    <text x="964" y="346">"source": { "ip": "203.0.113.45" },</text>
+    <text x="964" y="362">"session": { "id": "sess_9f8e7d6c5b" },</text>
+    <text x="964" y="378">"authentication": { "method": "password" },</text>
+    <text x="964" y="394">"trace": { "id": "4bf92f35&" },</text>
+    <text x="964" y="410">"service": {</text>
+    <text x="972" y="426">"name": "auth-service",</text>
+    <text x="972" y="442">"environment": "production",</text>
+    <text x="972" y="458">"version": "1.12.0"</text>
+    <text x="964" y="474">}</text>
+    <text x="956" y="490">}</text>
+  </g>
+
+  <!-- ========== Sidebar ECS categories ========== -->
+  <rect x="1280" y="90" width="140" height="440" rx="12" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <text x="1292" y="112" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#111827">0B53>@88 ECS</text>
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" font-size="9" fill="#374151">
+    <rect x="1292" y="124" width="116" height="22" rx="6" fill="#FEE2E2"/><text x="1300" y="139">@timestamp</text>
+    <rect x="1292" y="152" width="116" height="22" rx="6" fill="#DBEAFE"/><text x="1300" y="167">log.*</text>
+    <rect x="1292" y="180" width="116" height="22" rx="6" fill="#E0E7FF"/><text x="1300" y="195">event.*</text>
+    <rect x="1292" y="208" width="116" height="22" rx="6" fill="#F3F4F6"/><text x="1300" y="223">message</text>
+    <rect x="1292" y="236" width="116" height="22" rx="6" fill="#FCE7F3"/><text x="1300" y="251">user.*</text>
+    <rect x="1292" y="264" width="116" height="22" rx="6" fill="#D1FAE5"/><text x="1300" y="279">source.*</text>
+    <rect x="1292" y="292" width="116" height="22" rx="6" fill="#FEF3C7"/><text x="1300" y="307">user_agent.*</text>
+    <rect x="1292" y="320" width="116" height="22" rx="6" fill="#E0E7FF"/><text x="1300" y="335">authentication.*</text>
+    <rect x="1292" y="348" width="116" height="22" rx="6" fill="#FFEDD5"/><text x="1300" y="363">session.*</text>
+    <rect x="1292" y="376" width="116" height="22" rx="6" fill="#E5E7EB"/><text x="1300" y="391">trace.* / span.*</text>
+    <rect x="1292" y="404" width="116" height="22" rx="6" fill="#CFFAFE"/><text x="1300" y="419">service.*</text>
+  </g>
+
+  <!-- ========== Bottom pipeline ========== -->
+  <rect x="40" y="560" width="1360" height="140" rx="12" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <text x="56" y="586" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#111827">>B>: >1@01>B:8</text>
+
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10" fill="#374151">
+    <rect x="56" y="604" width="160" height="64" rx="8" fill="#F3F4F6"/>
+    <text x="68" y="630">1. @8;>65=85</text>
+    <text x="68" y="646">35=5@8@C5B A>1KB85</text>
+
+    <text x="226" y="640" font-size="16" fill="#9CA3AF">�</text>
+
+    <rect x="250" y="604" width="160" height="64" rx="8" fill="#DBEAFE"/>
+    <text x="262" y="630">2. JSON ;>3</text>
+    <text x="262" y="646">=0 48A:5 / stdout</text>
+
+    <text x="420" y="640" font-size="16" fill="#9CA3AF">�</text>
+
+    <rect x="444" y="604" width="160" height="64" rx="8" fill="#E0E7FF"/>
+    <text x="456" y="630">3. Filebeat</text>
+    <text x="456" y="646">G8B05B ;>3</text>
+
+    <text x="614" y="640" font-size="16" fill="#9CA3AF">�</text>
+
+    <rect x="638" y="604" width="180" height="64" rx="8" fill="#FEF3C7"/>
+    <text x="650" y="630">4. Ingest Pipeline</text>
+    <text x="650" y="646"><0??8B 2 ECS</text>
+
+    <text x="828" y="640" font-size="16" fill="#9CA3AF">�</text>
+
+    <rect x="852" y="604" width="160" height="64" rx="8" fill="#D1FAE5"/>
+    <text x="864" y="630">5. Elasticsearch</text>
+    <text x="864" y="646">8=45:A8@C5B</text>
+
+    <text x="1022" y="640" font-size="16" fill="#9CA3AF">�</text>
+
+    <rect x="1046" y="604" width="180" height="64" rx="8" fill="#FCE7F3"/>
+    <text x="1058" y="630">6. Kibana / SIEM</text>
+    <text x="1058" y="646">45B5:B 8 287C0;870F8O</text>
+  </g>
+
+  <!-- Benefits -->
+  <rect x="40" y="720" width="1360" height="140" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="56" y="748" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#065F46">>;L70 <0??8=30 2 ECS</text>
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" fill="#064E3B">
+    <text x="56" y="776"> 48=K9 D>@<0B 4;O 2A5E 8AB>G=8:>2</text>
+    <text x="420" y="776"> #?@>I05B ?>8A: 8 D8;LB@K 2 Kibana</text>
+    <text x="820" y="776"> !>2<5AB8<>ABL A Elastic Security</text>
+    <text x="56" y="800"> >445@6:0 Detection Rules 87 :>@>1:8</text>
+    <text x="420" y="800"> @>I5 AB@>8BL ML 8 :>@@5;OF88</text>
+  </g>
+
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#9CA3AF"/>
+    </marker>
+  </defs>
+</svg>

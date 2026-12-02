@@ -1,0 +1,66 @@
+{
+  "rule_id": "kernel-ai-host-ptrace-memory-tampering",
+  "name": "Host: ptrace / process memory tampering",
+  "description": "A process attached to another process or read/wrote its memory. Nothing on this host does that in normal operation: over a full archived audit log (8 MB, ~3.5 hours of traffic) there were zero records of ptrace, process_vm_readv and process_vm_writev. Treat a hit as either an administrator debugging with strace/gdb, or an attacker stealing credentials out of another process's memory and injecting code into it.",
+  "type": "query",
+  "language": "kuery",
+  "query": "event.dataset:\"auditd.log\" and auditd.log.SYSCALL:(\"ptrace\" or \"process_vm_readv\" or \"process_vm_writev\")",
+  "index": ["filebeat-*"],
+  "severity": "high",
+  "risk_score": 73,
+  "interval": "5m",
+  "from": "now-10m",
+  "enabled": true,
+  "tags": ["kernel-ai", "host", "auditd", "ring-0.sh"],
+  "false_positives": [
+    "An administrator running strace, gdb, perf or ltrace against a live process.",
+    "A crash handler or profiler installed on purpose."
+  ],
+  "note": "Triage: process.name and process.executable name the caller, user.audit.id says which login started it. For ptrace the arguments are hex: auditd.log.a0 is the request (10 = PTRACE_ATTACH, 11 = PTRACE_DETACH, 4 = PTRACE_PEEKTEXT) and auditd.log.a1 is the target pid (0x23549 = 144713). If the caller is the web backend (kernel-ai / gunicorn), treat it as an incident: that service runs with CapabilityBoundingSet= and has no business calling ptrace at all.",
+  "threat": [
+    {
+      "framework": "MITRE ATT&CK",
+      "tactic": {
+        "id": "TA0005",
+        "name": "Defense Evasion",
+        "reference": "https://attack.mitre.org/tactics/TA0005/"
+      },
+      "technique": [
+        {
+          "id": "T1055",
+          "name": "Process Injection",
+          "reference": "https://attack.mitre.org/techniques/T1055/",
+          "subtechnique": [
+            {
+              "id": "T1055.008",
+              "name": "Ptrace System Call Injection",
+              "reference": "https://attack.mitre.org/techniques/T1055/008/"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "framework": "MITRE ATT&CK",
+      "tactic": {
+        "id": "TA0006",
+        "name": "Credential Access",
+        "reference": "https://attack.mitre.org/tactics/TA0006/"
+      },
+      "technique": [
+        {
+          "id": "T1003",
+          "name": "OS Credential Dumping",
+          "reference": "https://attack.mitre.org/techniques/T1003/",
+          "subtechnique": [
+            {
+              "id": "T1003.007",
+              "name": "Proc Filesystem",
+              "reference": "https://attack.mitre.org/techniques/T1003/007/"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -91,16 +91,20 @@ class DeepSequenceScorer:
     def warn_crit(self, cfg: Any) -> tuple[float, float]:
         """The pair of thresholds a window is judged by, read in one place.
 
-        Hand-set for now, and known to be mis-set: on PROD the live score
-        distribution runs p50=2.34 to max=4.62, so warn=4.0 sits inside ordinary
-        traffic rather than outside it. See the Stage 8 recall measurement before
-        moving it — a threshold cannot be chosen without knowing what an attack
-        scores.
+        An artifact calibrated by replay carries its own warn threshold, which wins
+        over the environment's: a threshold means something only against the
+        artifact it was chosen for, and the names broker judges by the same one.
+        Otherwise both are hand-set (on PROD the old names-only artifact ran from
+        p50=2.34 to max=4.62 on normal traffic).
         """
-        return (
-            float(getattr(cfg, "stage8_score_warn", 3.0)),
-            float(getattr(cfg, "stage8_score_crit", 5.0)),
-        )
+        from kernel_ai.ml.sequence_deep.judge import calibrated_threshold
+
+        warn = float(getattr(cfg, "stage8_score_warn", 3.0))
+        crit = float(getattr(cfg, "stage8_score_crit", 5.0))
+        calibrated = calibrated_threshold(self.markov.meta) if self.markov.ready else None
+        if calibrated is not None:
+            warn, crit = calibrated, max(crit, calibrated)
+        return warn, crit
 
     def build_anomaly(self, score: dict, cfg: Any) -> dict:
         """Map a Stage 8 score dict onto the shared mutation contract."""
@@ -111,6 +115,11 @@ class DeepSequenceScorer:
         why = " → ".join(str(t) for t in worst) if worst else score.get("model", "deep-seq")
         pid = score.get("pid")
         pid_bit = f" pid={pid}" if pid else ""
+        seen, kin = score.get("worst_seen"), score.get("worst_kin")
+        if seen == 0:
+            why += ", a step never seen in training"
+        elif kin:
+            why += f", a habit of {kin}"
         return {
             "source": "stage8_sequence",
             "feature": "syscall_seq_deep",
@@ -134,5 +143,7 @@ class DeepSequenceScorer:
                 "neg_avg_logprob": neg,
                 "worst_index": score.get("worst_index"),
                 "worst_tokens": worst,
+                "worst_seen": seen,
+                "worst_kin": kin,
             },
         }

@@ -1,0 +1,24 @@
+[Unit]
+Description=kernel-ai SLUB cache collector (read-only, for MEMORY viz)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=SLABINFO_OUT=/run/kernel-ai/slabinfo.json
+Environment=SLABINFO_INTERVAL=5
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/slabinfo_collector.py
+Restart=always
+RestartSec=3
+Nice=10
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/proc/slabinfo
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

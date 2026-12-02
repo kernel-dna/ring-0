@@ -1,0 +1,23 @@
+[Unit]
+Description=kernel-ai crypto operations collector (kprobe/BCC, Tier 3)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=CRYPTO_OPS_OUT=/run/kernel-ai/crypto_ops.json
+Environment=CRYPTO_OPS_INTERVAL=1.5
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/crypto_ops_collector.py
+Restart=always
+RestartSec=3
+Nice=5
+# BPF/kprobe require broad privileges; keep them but drop the rest.
+AmbientCapabilities=CAP_BPF CAP_SYS_ADMIN CAP_PERFMON
+ProtectHome=yes
+NoNewPrivileges=no
+
+[Install]
+WantedBy=multi-user.target

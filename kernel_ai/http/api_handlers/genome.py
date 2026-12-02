@@ -10,6 +10,13 @@ def syscall_genome():
         from kernel_ai.services import syscall_genome as genome_service
 
         unit = request.args.get("unit", "").strip()
-        return genome_service.get_unit(unit) if unit else genome_service.get_units()
+        if unit:
+            return genome_service.get_unit(unit)
+        at = request.args.get("at", "").strip()
+        try:
+            at = float(at) if at else None
+        except ValueError as error:
+            raise ValueError("at must be epoch seconds") from error
+        return genome_service.get_units(at=at)
 
     return api_json(_payload, exception_statuses=[(ValueError, 400)])

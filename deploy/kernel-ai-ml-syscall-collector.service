@@ -1,0 +1,52 @@
+# Privileged Stage 6 L2 syscall stream for STIDE (Stage 4 scoring stays in
+# kernel-ai-ml as www-data — no CAP_DAC_READ_SEARCH on the ML worker).
+#
+# Install:
+#   sudo cp deploy/tmpfiles.d/kernel-ai.conf /etc/tmpfiles.d/kernel-ai.conf
+#   sudo systemd-tmpfiles --create /etc/tmpfiles.d/kernel-ai.conf
+#   sudo cp deploy/kernel-ai-ml-syscall-collector.service /etc/systemd/system/
+#   sudo cp deploy/audit/ml-syscall.rules /etc/audit/rules.d/  # optional v1
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now kernel-ai-ml-syscall-collector
+#   # worker: Environment=KERNEL_AI_ML_SEQ_SOURCE=socket
+#
+# NOTE: ReadWritePaths=/run/kernel-ai requires the directory to exist *before*
+# the unit starts (ProtectSystem=strict). Do not rely on ExecStartPre mkdir —
+# that races the mount namespace and fails with status=226/NAMESPACE.
+#
+# See docs/ML_STAGE6_L2_COLLECTOR.md
+
+[Unit]
+Description=Kernel AI - ML Stage 6 syscall stream collector (L2 → STIDE)
+Documentation=file:///opt/ring0/kernel-ai/docs/ML_STAGE6_L2_COLLECTOR.md
+After=network.target
+# auditd optional for --mode=audit; demo mode works without it
+Wants=auditd.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/ring0/kernel-ai
+Environment=PATH=/opt/ring0/kernel-ai/venv/bin:/usr/local/bin:/usr/bin
+Environment=LOG_FORMAT=json
+Environment=LOG_LEVEL=INFO
+Environment=LOG_SERVICE_NAME=kernel-ai-ml-syscall-collector
+Environment=KERNEL_AI_ML_SEQ_SOCKET=/run/kernel-ai/ml-syscall.sock
+# Modes: demo | audit | ebpf (ebpf is draft — prefer run_ebpf_draft.sh locally)
+Environment=KERNEL_AI_ML_SEQ_COLLECTOR_MODE=audit
+ExecStart=/opt/ring0/kernel-ai/venv/bin/python /opt/ring0/kernel-ai/deploy/ebpf/syscall_stream_collector.py
+Restart=on-failure
+RestartSec=5
+Nice=10
+MemoryMax=64M
+CPUQuota=15%
+ProtectHome=yes
+ProtectSystem=strict
+# Path must already exist (tmpfiles.d/kernel-ai.conf). -/var/log/audit optional.
+# Dir mode must stay 0775 root:www-data so the ML worker can bind ml-syscall.sock.
+ReadWritePaths=/run/kernel-ai -/var/log/audit
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

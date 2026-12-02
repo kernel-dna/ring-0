@@ -22,17 +22,17 @@ linux packet path visualization,
 linux kernel networking
 ">
     <meta name="robots" content="index, follow">
-    <link rel="canonical" href="/linux-network-subsystem">
+    <link rel="canonical" href="https://ring-0.sh/linux-network-subsystem">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="/linux-network-subsystem">
+    <meta property="og:url" content="https://ring-0.sh/linux-network-subsystem">
     <meta property="og:title" content="Linux Network Stack Kernel Subsystem Visualization">
     <meta property="og:description" content="The Linux packet path visualized: socket syscalls, TCP/UDP congestion control (BBR), IP routing, Netfilter/conntrack, the NIC driver and the wire — in real time.">
-    <meta property="og:image" content="/static/images/009.png">
+    <meta property="og:image" content="https://ring-0.sh/static/images/009.png">
     <meta property="twitter:card" content="summary_large_image">
-    <meta property="twitter:url" content="/linux-network-subsystem">
+    <meta property="twitter:url" content="https://ring-0.sh/linux-network-subsystem">
     <meta property="twitter:title" content="Linux Network Stack Kernel Subsystem Visualization">
     <meta property="twitter:description" content="How a packet travels the Linux kernel network stack, plus a live TCP BBR path model (bottleneck bandwidth × min RTT).">
-    <meta property="twitter:image" content="/static/images/009.png">
+    <meta property="twitter:image" content="https://ring-0.sh/static/images/009.png">
     <script type="application/ld+json">
     {
         "@context": "https://schema.org",
@@ -48,9 +48,9 @@ linux kernel networking
         "isPartOf": {"@type": "WebSite", "name": "ring-0.sh", "url": "https://ring-0.sh/"}
     }
     </script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/main.css?v=3">
+    <script src="/static/vendor/three/three-r128.min.js?v=9274bbcec8"></script>
+    <link href="/static/vendor/share-tech-mono/share-tech-mono.css?v=4a5007c9d1" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/main.css?v=9f89798d4b">
     <style>
         body {
             margin: 0;
@@ -127,9 +127,9 @@ linux kernel networking
         </p>
     </section>
     <div id="network-stack-container" style="position:fixed;inset:0;background:#0E1114;z-index:1;"></div>
-    <script src="/static/js/safe-utils.js?v=2"></script>
-    <script src="/static/js/frontend-logger.js?v=2"></script>
-    <script src="/static/js/network-stack.js?v=83"></script>
+    <script src="/static/dist/safe-utils.js?v=c3dc723e31"></script>
+    <script src="/static/js/frontend-logger.js?v=6c4a6d21cf"></script>
+    <script src="/static/js/network-stack.js?v=9cc6c2e511"></script>
     <script>
         (function startNetworkPage() {
             try {

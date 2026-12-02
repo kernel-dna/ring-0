@@ -1,0 +1,27 @@
+[Unit]
+Description=kernel-ai kernel invariant collector (phase 1 recon, read-only /proc)
+Documentation=https://ring-0.sh
+After=network.target kernel-ai.service
+
+[Service]
+Type=simple
+User=root
+Environment=KERNEL_EBPF_LOG=/opt/ring0/kernel-ai/logs/ebpf-events.jsonl
+Environment=KERNEL_EBPF_POLL=2.0
+Environment=KERNEL_EBPF_HEARTBEAT=300
+Environment=KERNEL_EBPF_MAX_LOG_MB=10
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/kernel_invariant_collector.py
+Restart=on-failure
+RestartSec=10
+Nice=10
+MemoryMax=48M
+CPUQuota=10%
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ReadWritePaths=/opt/ring0/kernel-ai/logs
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

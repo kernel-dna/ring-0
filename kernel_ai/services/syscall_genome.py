@@ -22,11 +22,16 @@ import subprocess
 import time
 from datetime import datetime, timezone
 
+from .organism import role
+from .syscall_subsystems import SUBSYSTEMS, subsystem
+
 SETS_SNAPSHOT = os.environ.get("KERNEL_SYSCALL_SETS", "/run/kernel-ai/syscall-sets.json")
 # The sensor republishes every five seconds.
 MAX_AGE_S = 30.0
 # A count that grew within the immune history's quarter hour is a call in use now.
 RECENT_S = 900
+# A count that grew within the sensor's last three snapshots is a call being made right now.
+LIVE_S = 15
 FILTER_TTL_S = 30.0
 GENES_SNAPSHOT = os.environ.get("KERNEL_SYSCALL_GENES", "/run/kernel-ai/syscall-genes.json")
 # The gene watch republishes every ten seconds.
@@ -48,6 +53,7 @@ _LOUD_CALLS = frozenset({"execve", "execveat", "memfd_create", "process_vm_readv
 _UNIT_SUFFIXES = (".service", ".scope", ".socket", ".mount", ".swap", ".slice")
 _UNFILTERED_SUFFIXES = (".slice", ".scope")
 _DIGITS = re.compile(r"\d+")
+_INSTANCE = re.compile(r"-(?:[0-9a-f]{32,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=\.[a-z]+$)")
 _UNIT_NAME = re.compile(r"[A-Za-z0-9_.@:-]{1,64}")
 _CALL_NAME = re.compile(r"[a-z0-9_]{1,32}")
 _SCMP_ARCH_NATIVE = 0
@@ -68,7 +74,7 @@ def public_unit(cgroup_path):
         if name.endswith(_UNIT_SUFFIXES):
             if "@" in name:
                 name = name.split("@", 1)[0] + "@" + name[name.rindex("."):]
-            return _DIGITS.sub("", name)
+            return _DIGITS.sub("", _INSTANCE.sub("", name))
     return _DIGITS.sub("", parts[-1]) if parts else "-.slice"
 
 
@@ -331,10 +337,13 @@ def _recent_mutations(genes, now):
 
 
 def _mutations_view(genes, now):
+    """The day's first calls of the machine's body; those of the units watching it are only counted."""
     if genes is None:
         return {"available": False}
     recent = _recent_mutations(genes, now)
     loud_set = loud()
+    apparatus = [event for event in recent if role(event[0]) != "body"]
+    recent = [event for event in recent if role(event[0]) == "body"]
     rows = []
     for unit, call, at in recent[:MUTATIONS_MAX]:
         admin = unit in ADMIN_UNITS
@@ -349,6 +358,7 @@ def _mutations_view(genes, now):
         "count": len(recent),
         "loud_count": sum(1 for _, call, _ in recent if call in loud_set),
         "events": rows,
+        "apparatus": {"count": len(apparatus), "loud_count": sum(1 for _, call, _ in apparatus if call in loud_set)},
     }
 
 
@@ -400,9 +410,32 @@ def get_units(at=None):
     }
 
 
+def profile(calls, mutations):
+    """A unit's calls by kernel subsystem, in SUBSYSTEMS order: how many, how many distinct,
+    how many of those are being made right now, the busiest three and how many of its first
+    calls of the day fall there. ``calls`` are [name, count, seconds since the count grew],
+    busiest first; a name no kernel tree defines is left out."""
+    rows = {kind: {"id": kind, "calls": 0, "distinct": 0, "live": 0, "top": [], "new": 0} for kind in SUBSYSTEMS}
+    for name, count, age in calls:
+        row = rows.get(subsystem(name))
+        if row is None:
+            continue
+        row["calls"] += count
+        row["distinct"] += 1
+        if age <= LIVE_S:
+            row["live"] += 1
+        if len(row["top"]) < 3:
+            row["top"].append(name)
+    for call, _ in mutations:
+        row = rows.get(subsystem(call))
+        if row is not None:
+            row["new"] += 1
+    return list(rows.values())
+
+
 def get_unit(unit):
     """One unit's calls, busiest first, as [name, calls, seconds since the count last grew],
-    and the filter it runs under."""
+    the same by kernel subsystem, and the filter it runs under."""
     if not isinstance(unit, str) or not _UNIT_NAME.fullmatch(unit):
         raise ValueError("unit must be a systemd unit name")
     document, reason = _snapshot()
@@ -430,6 +463,7 @@ def get_unit(unit):
         "arch": document["arch"],
         "recent_s": RECENT_S,
         "calls": calls,
+        "subsystems": profile(calls, mutations),
         "filter": unit_filter,
         "mutations": mutations if genes is not None else None,
         "source": {"kind": "ebpf", "scope": "machine",

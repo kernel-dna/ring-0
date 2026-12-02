@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="920" viewBox="0 0 1440 920">
+  <rect width="1440" height="920" fill="#F7F8FA"/>
+  <text x="40" y="36" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="20" font-weight="700" fill="#111827">Как событие (event log) мапится в поля Elastic ECS</text>
+  <text x="40" y="58" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#6B7280">Пример: HTTP access ring-0.sh (event.dataset = kernel_ai.http) · данные с прода 2026-07-17</text>
+
+  <!-- headers -->
+  <rect x="24" y="78" width="230" height="32" rx="8" fill="#EEF2FF"/><text x="36" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#3730A3">1. Application / Source</text>
+  <rect x="268" y="78" width="340" height="32" rx="8" fill="#DBEAFE"/><text x="280" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#1E40AF">2. Event Log (raw)</text>
+  <rect x="622" y="78" width="300" height="32" rx="8" fill="#FEF3C7"/><text x="634" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#92400E">3. Parsing &amp; Mapping</text>
+  <rect x="936" y="78" width="320" height="32" rx="8" fill="#D1FAE5"/><text x="948" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#065F46">4. Elastic ECS Document</text>
+
+  <!-- col1 -->
+  <rect x="24" y="122" width="230" height="200" rx="12" fill="#fff" stroke="#E5E7EB"/>
+  <text x="40" y="148" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#111827">gunicorn / Flask</text>
+  <text x="40" y="168" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#4B5563">service: kernel-ai-backend</text>
+  <text x="40" y="186" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#4B5563">host: ring-0.sh</text>
+  <text x="40" y="204" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#4B5563">logger: kernel_ai.http.access</text>
+  <text x="40" y="222" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#4B5563">событие: http_request</text>
+  <text x="40" y="248" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#6B7280">hooks.py before/after_request</text>
+  <text x="40" y="266" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#6B7280">logging_setup.JsonLogFormatter</text>
+  <text x="40" y="284" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#6B7280">bind 127.0.0.1:8000</text>
+
+  <rect x="24" y="338" width="230" height="170" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="40" y="360" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700" fill="#92400E">Контекст генерации</text>
+  <text x="40" y="382" font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#374151">request.id: 0c7f2be56875…</text>
+  <text x="40" y="398" font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#374151">LOG_FORMAT=json</text>
+  <text x="40" y="414" font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#374151">LOG_SERVICE_NAME=kernel-ai-backend</text>
+  <text x="40" y="430" font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#374151">body: mask + truncate ≤2048</text>
+  <text x="40" y="446" font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#374151">stdout → journald</text>
+  <text x="40" y="462" font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#374151">unit: kernel-ai.service</text>
+  <text x="40" y="486" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#B45309">sessionId уже ***MASKED***</text>
+
+  <!-- col2 -->
+  <rect x="268" y="122" width="340" height="386" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="280" y="142" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="600" fill="#1E40AF">JSON лог (прод) — имена уже ECS</text>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#1F2937">
+    <text x="280" y="162">{</text>
+    <text x="288" y="178">"@timestamp": "2026-07-17T06:05:54Z",</text>
+    <text x="288" y="194">"log.level": "info",</text>
+    <text x="288" y="210">"message": "http_request",</text>
+    <text x="288" y="226">"service.name": "kernel-ai-backend",</text>
+    <text x="288" y="242">"logger.name": "kernel_ai.http.access",</text>
+    <text x="288" y="258">"event.dataset": "kernel_ai.http",</text>
+    <text x="288" y="274">"event.category": "web",</text>
+    <text x="288" y="290">"event.type": "access",</text>
+    <text x="288" y="306">"request.id": "0c7f2be56875…",</text>
+    <text x="288" y="322">"source.ip": "149.3.36.8",</text>
+    <text x="288" y="338">"http.request.method": "POST",</text>
+    <text x="288" y="354">"url.path": "/api/frontend-logs",</text>
+    <text x="288" y="370">"http.response.status_code": 200,</text>
+    <text x="288" y="386">"http.request.body.content": "{…</text>
+    <text x="288" y="402">  sessionId: ***MASKED*** …}",</text>
+    <text x="288" y="418">"http.request.body.bytes": 337,</text>
+    <text x="288" y="434">"event.duration": 585350,</text>
+    <text x="288" y="450">"user_agent.original": "Mozilla/5.0…"</text>
+    <text x="280" y="470">}</text>
+  </g>
+
+  <!-- col3 -->
+  <rect x="622" y="122" width="300" height="386" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="634" y="142" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="600" fill="#92400E">journald + final_pipeline kai_lower</text>
+  <text x="634" y="164" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#78350F">Rename почти не нужен — хук</text>
+  <text x="634" y="180" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#78350F">пишет ECS. Ingest обогащает:</text>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#374151">
+    <text x="634" y="210">url.path  →  kai_lower.path</text>
+    <text x="634" y="230">url.query  →  kai_lower.query</text>
+    <text x="634" y="250">user_agent  →  kai_lower.ua</text>
+    <text x="634" y="270">body.content  →  kai_lower.body</text>
+  </g>
+  <text x="634" y="300" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#92400E">Зачем: UnIoN / JnDi ловятся</text>
+  <text x="634" y="316" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#92400E">правилами на *union* / *jndi*</text>
+  <text x="634" y="350" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#A16207">Сноска: nginx json_analytics →</text>
+  <text x="634" y="366" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#A16207">pipeline kernel_ai_nginx →</text>
+  <text x="634" y="382" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#A16207">event.dataset kernel_ai.nginx</text>
+  <text x="634" y="398" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#A16207">(без POST body — слепая зона edge)</text>
+  <text x="634" y="430" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#78716C">Filebeat: journald + ndjson</text>
+  <text x="634" y="446" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#78716C">index.final_pipeline=kernel_ai_lower</text>
+
+  <!-- col4 -->
+  <rect x="936" y="122" width="320" height="386" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="948" y="142" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="600" fill="#065F46">Документ в filebeat-* (после ingest)</text>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#064E3B">
+    <text x="948" y="162">{</text>
+    <text x="956" y="178">"event.dataset": "kernel_ai.http",</text>
+    <text x="956" y="194">"event.category": "web",</text>
+    <text x="956" y="210">"event.type": "access",</text>
+    <text x="956" y="226">"source.ip": "149.3.36.8",</text>
+    <text x="956" y="242">"url.path": "/api/frontend-logs",</text>
+    <text x="956" y="258">"http.request.method": "POST",</text>
+    <text x="956" y="274">"http.response.status_code": 200,</text>
+    <text x="956" y="290">"http.request.body.content": "…MASKED…",</text>
+    <text x="956" y="306">"request.id": "0c7f2be56875…",</text>
+    <text x="956" y="322">"service.name": "kernel-ai-backend",</text>
+    <text x="956" y="338">"host.name": "ring-0.sh",</text>
+    <text x="956" y="354">"kai_lower.path": "/api/frontend-logs",</text>
+    <text x="956" y="370">"kai_lower.ua": "mozilla/5.0…",</text>
+    <text x="956" y="386">"kai_lower.body": "…***masked***…"</text>
+    <text x="948" y="410">}</text>
+  </g>
+  <text x="948" y="440" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#047857">→ Detection Rules / War Room / Slack</text>
+  <text x="948" y="456" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#047857">Web (body):* · threshold · EQL</text>
+
+  <!-- legend -->
+  <rect x="1270" y="78" width="150" height="430" rx="12" fill="#fff" stroke="#E5E7EB"/>
+  <text x="1282" y="100" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700" fill="#111827">Категории ECS</text>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif" font-size="9" fill="#374151">
+    <text x="1282" y="124">@timestamp — время</text>
+    <text x="1282" y="144">log.* — уровень</text>
+    <text x="1282" y="164">event.* — dataset/type</text>
+    <text x="1282" y="184">source.* — IP клиента</text>
+    <text x="1282" y="204">url.* — path/query</text>
+    <text x="1282" y="224">http.* — method/status/body</text>
+    <text x="1282" y="244">user_agent.* — UA</text>
+    <text x="1282" y="264">request.id — корреляция</text>
+    <text x="1282" y="284">service.* — backend</text>
+    <text x="1282" y="304">host.* — ring-0.sh</text>
+    <text x="1282" y="324">kai_lower.* — сигнатуры</text>
+    <text x="1282" y="360" fill="#9CA3AF">нет на этом потоке:</text>
+    <text x="1282" y="376" fill="#9CA3AF">user.* auth session</text>
+    <text x="1282" y="392" fill="#9CA3AF">(это Fintech §2.8)</text>
+  </g>
+
+  <!-- bottom flow -->
+  <rect x="24" y="540" width="1396" height="100" rx="12" fill="#fff" stroke="#E5E7EB"/>
+  <text x="40" y="566" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#111827">Поток обработки ring-0.sh</text>
+  <text x="40" y="592" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#374151">1. Flask hooks (+ mask body)  →  2. JSON stdout / journald  →  3. Filebeat journald+ndjson  →  4. final_pipeline kai_lower  →  5. Elasticsearch filebeat-*  →  6. Kibana Detections / Slack</text>
+  <text x="40" y="616" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#6B7280">Параллельно: nginx access_log json_analytics → filestream → kernel_ai_nginx → kernel_ai.nginx (попытки без body)</text>
+
+  <rect x="24" y="660" width="1396" height="220" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="40" y="688" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#065F46">Польза для SIEM / Detection Engineering</text>
+  <text x="40" y="716" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">✓ Единый event.dataset для фильтров правил (nginx / http / ebpf / auth)</text>
+  <text x="40" y="740" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">✓ Маскирование секретов в приложении — можно логировать body для детекта инъекций</text>
+  <text x="40" y="764" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">✓ kai_lower.* — правила не зависят от регистра payload (UnIoN, JnDi)</text>
+  <text x="40" y="788" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">✓ Готово к Elastic Security: query / threshold / EQL по source.ip и цепочкам</text>
+  <text x="40" y="812" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">✓ request.id = X-Request-ID — связь саппорт ↔ событие в SIEM</text>
+  <text x="40" y="844" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#047857">Отличие от auth-примера: на ring-0.sh нет user.login в этом потоке; ценность — web access + body + (отдельно) host consequences.</text>
+</svg>

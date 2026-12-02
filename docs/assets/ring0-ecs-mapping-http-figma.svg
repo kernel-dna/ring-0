@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="920" viewBox="0 0 1440 920" fill="none">
+  <title>HTTP-A>1KB85 ring-0.sh � Elastic ECS</title>
+  <rect width="1440" height="920" fill="#F7F8FA"/>
+
+  <text x="40" y="42" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="22" font-weight="700" fill="#1A1A1A">0: HTTP-A>1KB85 ring-0.sh <0?8BAO 2 Elastic ECS</text>
+  <text x="40" y="68" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="14" fill="#5C6B7A">@8<5@: access-;>3 Flask (event.dataset = kernel_ai.http)</text>
+
+  <rect x="40" y="90" width="240" height="36" rx="8" fill="#EEF2FF"/>
+  <text x="52" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#3730A3">1. Application / Source</text>
+  <rect x="300" y="90" width="340" height="36" rx="8" fill="#DBEAFE"/>
+  <text x="312" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#1E40AF">2. Event Log (raw)</text>
+  <rect x="660" y="90" width="300" height="36" rx="8" fill="#FEF3C7"/>
+  <text x="672" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#92400E">3. Parsing &amp; Mapping</text>
+  <rect x="980" y="90" width="300" height="36" rx="8" fill="#D1FAE5"/>
+  <text x="992" y="113" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#065F46">4. Elastic ECS Document</text>
+
+  <!-- Col1 -->
+  <rect x="40" y="140" width="240" height="220" rx="12" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <text x="56" y="168" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#111827">nginx � gunicorn / Flask</text>
+  <text x="56" y="188" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" fill="#6B7280">service: kernel-ai-backend</text>
+  <text x="56" y="208" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" fill="#6B7280">hooks: before/after_request</text>
+  <rect x="40" y="380" width="240" height="150" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="56" y="404" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400E">>=B5:AB 35=5@0F88</text>
+  <text x="56" y="428" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#374151">LOG_FORMAT=json</text>
+  <text x="56" y="446" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#374151">request.id (X-Request-ID)</text>
+  <text x="56" y="464" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#374151">body mask d2048 chars</text>
+  <text x="56" y="482" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#374151">stdout � journald</text>
+
+  <!-- Col2 -->
+  <rect x="300" y="140" width="340" height="390" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="316" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E40AF">JSON 87 JsonLogFormatter + hooks</text>
+  <g font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#1F2937">
+    <text x="316" y="186">{</text>
+    <text x="324" y="202">"@timestamp": "2026-07-16T06:15:44Z",</text>
+    <text x="324" y="218">"log.level": "info",</text>
+    <text x="324" y="234">"message": "http_request",</text>
+    <text x="324" y="250">"service.name": "kernel-ai-backend",</text>
+    <text x="324" y="266">"event.dataset": "kernel_ai.http",</text>
+    <text x="324" y="282">"event.category": "web",</text>
+    <text x="324" y="298">"event.type": "access",</text>
+    <text x="324" y="314">"request.id": "a1b2c3d4&",</text>
+    <text x="324" y="330">"source.ip": "185.115.7.123",</text>
+    <text x="324" y="346">"http.request.method": "POST",</text>
+    <text x="324" y="362">"url.path": "/api/frontend-logs",</text>
+    <text x="324" y="378">"url.query": "",</text>
+    <text x="324" y="394">"user_agent.original": "Mozilla/5.0&",</text>
+    <text x="324" y="410">"http.response.status_code": 200,</text>
+    <text x="324" y="426">"http.request.body.content": "{&MASKED&}",</text>
+    <text x="324" y="442">"event.duration": 12400000</text>
+    <text x="316" y="462">}</text>
+  </g>
+
+  <!-- Col3 -->
+  <rect x="660" y="140" width="300" height="390" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="676" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#92400E">Filebeat journald + kai_lower</text>
+  <g font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#374151">
+    <text x="676" y="190">?>;O C65 ECS 2 :>45 EC:0</text>
+    <text x="676" y="214">url.path � kai_lower.path</text>
+    <text x="676" y="232">url.query � kai_lower.query</text>
+    <text x="676" y="250">user_agent � kai_lower.ua</text>
+    <text x="676" y="268">body.content � kai_lower.body</text>
+    <text x="676" y="294">F5;L: UnIoN � union</text>
+    <text x="676" y="312">JnDi � jndi</text>
+    <text x="676" y="340">final_pipeline:</text>
+    <text x="676" y="358">kernel_ai_lower</text>
+    <text x="676" y="386">(nginx  >B45;L=K9</text>
+    <text x="676" y="404">pipeline kernel_ai_nginx)</text>
+  </g>
+
+  <!-- Col4 -->
+  <rect x="980" y="140" width="300" height="390" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="996" y="162" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#065F46">>:C<5=B 2 filebeat-*</text>
+  <g font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#064E3B">
+    <text x="996" y="186">{</text>
+    <text x="1004" y="202">"@timestamp": "&",</text>
+    <text x="1004" y="218">"event": {</text>
+    <text x="1012" y="234">"dataset": "kernel_ai.http",</text>
+    <text x="1012" y="250">"category": "web",</text>
+    <text x="1012" y="266">"type": "access"</text>
+    <text x="1004" y="282">},</text>
+    <text x="1004" y="298">"source": { "ip": "185.115.7.123" },</text>
+    <text x="1004" y="314">"url": { "path": "/api/frontend-logs" },</text>
+    <text x="1004" y="330">"http": { "request": {&}, "response": {&} },</text>
+    <text x="1004" y="346">"kai_lower": {</text>
+    <text x="1012" y="362">"path": "/api/frontend-logs",</text>
+    <text x="1012" y="378">"body": "&union&"</text>
+    <text x="1004" y="394">},</text>
+    <text x="1004" y="410">"request": { "id": "a1b2c3d4&" },</text>
+    <text x="1004" y="426">"service": { "name": "kernel-ai-backend" }</text>
+    <text x="996" y="446">}</text>
+  </g>
+
+  <!-- Sidebar -->
+  <rect x="1300" y="90" width="120" height="440" rx="12" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <text x="1310" y="112" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="10" font-weight="700" fill="#111827">ECS / ?>;O</text>
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" font-size="9" fill="#374151">
+    <text x="1310" y="140">event.*</text>
+    <text x="1310" y="160">source.*</text>
+    <text x="1310" y="180">url.*</text>
+    <text x="1310" y="200">http.*</text>
+    <text x="1310" y="220">user_agent.*</text>
+    <text x="1310" y="240">request.id</text>
+    <text x="1310" y="260">service.*</text>
+    <text x="1310" y="280">kai_lower.*</text>
+    <text x="1310" y="300">log.*</text>
+    <text x="1310" y="320">@timestamp</text>
+  </g>
+
+  <!-- Bottom flow -->
+  <rect x="40" y="560" width="1360" height="120" rx="12" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <text x="56" y="586" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#111827">>B>: >1@01>B:8 ring-0.sh</text>
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11" fill="#374151">
+    <text x="56" y="620">Flask hooks � JSON stdout � journald � Filebeat (ndjson) � final_pipeline kai_lower � Elasticsearch � Kibana Detections � Slack (high/critical)</text>
+    <text x="56" y="644">0@0;;5;L=>: nginx json_analytics � filestream � pipeline kernel_ai_nginx � kernel_ai.nginx (157 body)</text>
+  </g>
+
+  <rect x="40" y="700" width="1360" height="180" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="56" y="728" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#065F46">0G5< B0: =0 ring-0.sh</text>
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12" fill="#064E3B">
+    <text x="56" y="756"> 20 dataset =0 >48= HTTPS: kernel_ai.nginx (?>?KB:8) + kernel_ai.http (body)</text>
+    <text x="56" y="780"> !5:@5BK <0A:8@CNBAO 4> SIEM (***MASKED***)</text>
+    <text x="56" y="804"> kai_lower.* 4;O @538AB@>=57028A8<KE detection rules</text>
+    <text x="56" y="828"> >B>2> : threshold / query / EQL 157 �480;5:B0� :064>3> A5@28A0</text>
+  </g>
+</svg>

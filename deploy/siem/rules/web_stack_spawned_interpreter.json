@@ -1,0 +1,66 @@
+{
+  "rule_id": "kernel-ai-web-stack-spawned-interpreter",
+  "name": "Web stack spawned a shell or network tool",
+  "description": "The kernel invariant collector saw nginx, gunicorn or the python backend become the parent of a shell (sh/bash/dash/zsh), a downloader (curl/wget), a network tool (nc/socat/telnet/nmap) or another interpreter (perl/ruby/php/lua). That is what a web shell or a successful RCE looks like from the host side. Over five weeks this host produced 484 web-stack exec events and not one of them was flagged, so a hit is not routine noise.",
+  "type": "query",
+  "language": "kuery",
+  "query": "event.dataset:\"kernel_ai.ebpf\" and labels.suspicious:true",
+  "index": ["filebeat-*"],
+  "severity": "critical",
+  "risk_score": 90,
+  "interval": "5m",
+  "from": "now-10m",
+  "enabled": true,
+  "tags": ["kernel-ai", "host", "webshell", "ring-0.sh"],
+  "false_positives": [
+    "A deploy or maintenance script started by hand from inside the web stack's process tree.",
+    "unattended-upgrades: its parent is python, which the collector counts as web stack, so its apt helpers can appear in this dataset (they are not flagged suspicious today)."
+  ],
+  "note": "Triage: process.parent.name is the web process, process.name and process.executable are what it started. Correlate with kernel_ai.http and kernel_ai.nginx on the same minute to find the request that did it — that is the payload. The backend serves only GET/POST JSON APIs and never shells out to anything but ss, ip, tracepath and ausyscall.",
+  "threat": [
+    {
+      "framework": "MITRE ATT&CK",
+      "tactic": {
+        "id": "TA0002",
+        "name": "Execution",
+        "reference": "https://attack.mitre.org/tactics/TA0002/"
+      },
+      "technique": [
+        {
+          "id": "T1059",
+          "name": "Command and Scripting Interpreter",
+          "reference": "https://attack.mitre.org/techniques/T1059/",
+          "subtechnique": [
+            {
+              "id": "T1059.004",
+              "name": "Unix Shell",
+              "reference": "https://attack.mitre.org/techniques/T1059/004/"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "framework": "MITRE ATT&CK",
+      "tactic": {
+        "id": "TA0003",
+        "name": "Persistence",
+        "reference": "https://attack.mitre.org/tactics/TA0003/"
+      },
+      "technique": [
+        {
+          "id": "T1505",
+          "name": "Server Software Component",
+          "reference": "https://attack.mitre.org/techniques/T1505/",
+          "subtechnique": [
+            {
+              "id": "T1505.003",
+              "name": "Web Shell",
+              "reference": "https://attack.mitre.org/techniques/T1505/003/"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

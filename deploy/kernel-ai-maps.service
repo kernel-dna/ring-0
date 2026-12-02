@@ -1,0 +1,42 @@
+# kernel-ai address-space collector.
+#
+# The backend runs as its own account with no capabilities, and reading
+# /proc/<pid>/maps of a foreign process needs ptrace-level access. Rather than
+# handing a capability to the internet-facing process, this read-only service
+# samples the maps and publishes /run/kernel-ai/maps.json for it.
+#
+# The snapshot names kinds, library basenames and sizes. It does not carry
+# virtual addresses — those would slide ASLR on a public site.
+#
+# Install: sudo cp deploy/kernel-ai-maps.service /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai-maps
+[Unit]
+Description=kernel-ai address-space collector (read-only, for the MEMORY card)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=MAPS_OUT=/run/kernel-ai/maps.json
+Environment=MAPS_SOCK=/run/kernel-ai/maps.sock
+Environment=MAPS_INTERVAL=3
+Environment=KERNEL_AI_BASE=/opt/ring0/kernel-ai
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/maps_collector.py
+Restart=always
+RestartSec=3
+Nice=10
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

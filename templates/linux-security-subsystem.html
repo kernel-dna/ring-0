@@ -22,23 +22,23 @@ linux process trust graph,
 linux security visualization
 ">
     <meta name="robots" content="index, follow">
-    <link rel="canonical" href="/linux-security-subsystem">
+    <link rel="canonical" href="https://ring-0.sh/linux-security-subsystem">
 
     <meta property="og:type" content="website">
-    <meta property="og:url" content="/linux-security-subsystem">
+    <meta property="og:url" content="https://ring-0.sh/linux-security-subsystem">
     <meta property="og:title" content="Linux Security Kernel Subsystem Visualization">
     <meta property="og:description" content="Visualized internals of Linux security subsystem: request checks, policy verdicts, process trust levels, and system attack surface.">
-    <meta property="og:image" content="/static/images/009.png">
+    <meta property="og:image" content="https://ring-0.sh/static/images/009.png">
 
     <meta property="twitter:card" content="summary_large_image">
-    <meta property="twitter:url" content="/linux-security-subsystem">
+    <meta property="twitter:url" content="https://ring-0.sh/linux-security-subsystem">
     <meta property="twitter:title" content="Linux Security Kernel Subsystem Visualization">
     <meta property="twitter:description" content="How Linux kernel security controls evaluate requests and enforce policy decisions.">
-    <meta property="twitter:image" content="/static/images/009.png">
+    <meta property="twitter:image" content="https://ring-0.sh/static/images/009.png">
 
-    <script src="https://d3js.org/d3.v7.min.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/main.css?v=3">
+    <script src="/static/vendor/d3/d3-7.9.2.min.js?v=912111098e"></script>
+    <link href="/static/vendor/share-tech-mono/share-tech-mono.css?v=4a5007c9d1" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/main.css?v=9f89798d4b">
     <style>
         body {
             margin: 0;
@@ -113,9 +113,9 @@ linux security visualization
         <a href="/">BACK TO MAIN</a>
     </nav>
 
-    <script src="/static/js/safe-utils.js?v=2"></script>
-    <script src="/static/js/frontend-logger.js?v=2"></script>
-    <script src="/static/js/security-belt.js?v=13"></script>
+    <script src="/static/dist/safe-utils.js?v=c3dc723e31"></script>
+    <script src="/static/js/frontend-logger.js?v=6c4a6d21cf"></script>
+    <script src="/static/js/security-belt.js?v=6834a3f15d"></script>
     <script>
         (function startSecurityPage() {
             if (typeof window.SecuritySubsystemVisualization !== 'function') {

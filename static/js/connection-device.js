@@ -233,15 +233,9 @@ const ConnectionDevice = (() => {
         paint();
     }
 
-    function lens(code) {
-        if (!window.KernelTape || typeof window.KernelTape.setTagFilter !== "function") return;
-        window.KernelTape.setTagFilter(code, { source: "game" });
-    }
-
     function place(who, r, c) {
         if (state.over || state.board[r][c] !== 0) return;
         state.board[r][c] = who;
-        lens(CELLS[r][c]);
         const path = walk(who, state.board, false);
         if (path) {
             finish(who, path);
@@ -317,9 +311,6 @@ const ConnectionDevice = (() => {
         d3.select("svg").selectAll(".cdev-scrim, .cdev-layer").interrupt().remove();
         if (state.topKeeper) state.topKeeper.stop();
         d3.select("body").on("keydown.cdev", null);
-        if (window.KernelTape && typeof window.KernelTape.clearTagFilter === "function") {
-            window.KernelTape.clearTagFilter("game");
-        }
         window.dispatchEvent(new CustomEvent("kcard-closed"));
     }
 
@@ -420,7 +411,6 @@ const ConnectionDevice = (() => {
                     .style("cursor", "pointer")
                     .on("click", (event) => {
                         event.stopPropagation();
-                        lens(CELLS[r][c]);
                         if (state.busy || state.over || state.turn !== YOU) return;
                         place(YOU, r, c);
                     });
