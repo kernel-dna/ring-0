@@ -1,0 +1,43 @@
+# kernel-ai namespace-world collector.
+#
+# The backend runs as its own account with no capabilities, and reading
+# /proc/<pid>/ns/* of a foreign task needs ptrace-level access. Rather than
+# handing a capability to the internet-facing process, this read-only service
+# samples the whole machine and publishes /run/kernel-ai/isolation.json for it.
+#
+# Install: sudo cp deploy/kernel-ai-isolation-collector.service /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai-isolation-collector
+[Unit]
+Description=kernel-ai namespace collector (read-only, for the NAMESPACE card)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+# /run/kernel-ai is shared with the Stage 6 ML socket, which the worker binds as
+# www-data. systemd applies RuntimeDirectory ownership recursively on every
+# start, so a bare RuntimeDirectory here silently re-owns that socket to root
+# and the next ML restart fails to bind. Group and mode must match
+# deploy/tmpfiles.d/kernel-ai.conf.
+Group=www-data
+Environment=ISOLATION_OUT=/run/kernel-ai/isolation.json
+Environment=ISOLATION_INTERVAL=3
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0775
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/isolation_collector.py
+Restart=always
+RestartSec=3
+Nice=10
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

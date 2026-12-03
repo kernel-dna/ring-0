@@ -1,0 +1,15 @@
+# Systemd timer: run the drift-aware retrain daily.
+# Persistent=true so a missed run (host was off) fires on next boot.
+
+[Unit]
+Description=Kernel AI - daily ML retrain timer
+
+[Timer]
+# Daily at 03:30 (spread away from midnight to avoid colliding with other jobs).
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=kernel-ai-ml-retrain.service
+
+[Install]
+WantedBy=timers.target

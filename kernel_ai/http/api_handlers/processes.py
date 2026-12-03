@@ -3,8 +3,11 @@
 from datetime import datetime
 from flask import request
 
+from kernel_ai.http.api_handlers.kernel import _connection_port, _loopback_port
 from kernel_ai.http.common import api_json
+from kernel_ai.services import life_follow as _life_follow_service
 from kernel_ai.services import process_inspect as _process_inspect_service
+from kernel_ai.services import process_life as _process_life_service
 from kernel_ai.services import process_timeline as _process_timeline_service
 from kernel_ai.services import processes as _processes_service
 from kernel_ai.services import scheduler_pelt as _scheduler_pelt_service
@@ -51,6 +54,12 @@ def get_process_lineage(pid):
     return api_json(lambda: _process_inspect_service.get_process_lineage_info(pid, traits=traits))
 
 
+def get_process_fingerprint(pid):
+    from kernel_ai.services import fingerprint as fingerprint_service
+
+    return api_json(lambda: fingerprint_service.get_fingerprint(pid))
+
+
 def get_process_activity(pid):
     return api_json(lambda: _process_inspect_service.get_process_activity_counters(pid))
 
@@ -85,6 +94,105 @@ def get_proc_timeline():
             window_s=request.args.get("window_s", default=30, type=int),
         ),
         exception_statuses=[(ValueError, 400), (ProcessLookupError, 404)],
+    )
+
+
+def get_process_life():
+    return api_json(
+        lambda: _process_life_service.life(
+            pid=request.args.get("pid", type=int),
+            key=request.args.get("key") or None,
+        ),
+        exception_statuses=[(ValueError, 400), (ProcessLookupError, 404)],
+    )
+
+
+def _visitor():
+    """Who asks, for their one follow: the address nginx saw, or None for this machine asking
+    the app straight."""
+    address = request.remote_addr or ""
+    if address in ("127.0.0.1", "::1"):
+        address = request.headers.get("X-Real-IP", "").strip()
+    return _life_follow_service.visitor(address) if address else None
+
+
+def _ports(name, most):
+    raw = request.args.get(name, "").strip()
+    try:
+        ports = [int(value) for value in raw.split(",") if value.strip()]
+    except ValueError as error:
+        raise ValueError(f"{name} must be comma-separated ports") from error
+    if len(ports) > most or not all(0 < port < 65536 for port in ports):
+        raise ValueError(f"{name} takes at most {most} ports, each 1-65535")
+    return ports
+
+
+def get_process_life_follow():
+    """As /api/kernel-events marks the reader's own calls: ``mine`` and ``conns`` are the
+    ports of their requests and connections, which every reply names in ``X-You`` and
+    ``X-You-Conn`` (rest._you)."""
+
+    def _payload():
+        # this request's own hop and connection are in its own reply already
+        you, you_conn = _loopback_port(), _connection_port()
+        mine, conns = _ports("mine", 32), _ports("conns", 8)
+        return _process_life_service.follow(
+            request.args.get("key"),
+            after=request.args.get("after", default=0, type=int),
+            visitor=_visitor(),
+            release=request.args.get("release") == "1",
+            mine=mine + [you] if you else mine,
+            conns=conns + [you_conn] if you_conn else conns,
+        )
+
+    return api_json(_payload, exception_statuses=[(ValueError, 400)])
+
+
+def get_process_life_recorded():
+    """A life's recorded follow: its spans, or with ``from`` the lines of ``seconds`` from it;
+    with ``unit`` instead of ``key``, the recorded lives of a unit."""
+
+    def _payload():
+        unit = (request.args.get("unit") or "").strip()[:128]
+        if unit and not request.args.get("key"):
+            return _life_follow_service.recorded_lives(unit)
+        key = request.args.get("key") or ""
+        if not _process_life_service.LIFE_KEY.fullmatch(key):
+            raise ValueError("key is <pid>:<start ticks>")
+        start = request.args.get("from", type=float)
+        if start is None:
+            return _life_follow_service.spans(key)
+        return _life_follow_service.recorded(key, start, request.args.get("seconds", default=1.0, type=float))
+
+    return api_json(_payload, exception_statuses=[(ValueError, 400)])
+
+
+def get_process_life_kinds():
+    """The kinds of turn a unit has been seen making; with ``key`` instead, one life's."""
+
+    def _payload():
+        key = request.args.get("key")
+        if key is not None:
+            if not _process_life_service.LIFE_KEY.fullmatch(key):
+                raise ValueError("key is <pid>:<start ticks>")
+            return _life_follow_service.life_kinds(key)
+        unit = (request.args.get("unit") or "").strip()[:128]
+        if not unit:
+            raise ValueError("unit or key is required")
+        found = _life_follow_service.catalog(unit)
+        found.pop("alias", None)
+        return found
+
+    return api_json(_payload, exception_statuses=[(ValueError, 400)])
+
+
+def get_process_lives():
+    return api_json(
+        lambda: _process_life_service.ended(
+            limit=request.args.get("limit", default=_process_life_service.ENDED_MAX, type=int),
+            unit=request.args.get("unit") or None,
+            q=request.args.get("q") or None,
+        )
     )
 
 

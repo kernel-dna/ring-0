@@ -1,0 +1,49 @@
+# Frozen normal dataset: records the sensor's security syscall stream verbatim
+# into /var/lib/kernel-ai-normal/<day>/<HH>.jsonl.gz for offline evaluation of
+# Stages 4 and 8. Passive second subscriber; does not feed the ML worker.
+#
+# Install:
+#   sudo cp deploy/kernel-ai-normal-recorder.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now kernel-ai-normal-recorder
+#
+# The dev box keeps the sensor sockets in /run/kernel-ai; override there with
+#   Environment=KERNEL_AI_NORMAL_SENSOR_SOCKET=/run/kernel-ai/sensor-security.sock
+
+[Unit]
+Description=Kernel AI - frozen normal dataset recorder (sensor security stream)
+After=kernel-ai-sensor.service
+Wants=kernel-ai-sensor.service
+
+[Service]
+Type=simple
+# The security socket is 0660 root:www-data, so no root is needed to read it.
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/ring0/kernel-ai
+Environment=PATH=/opt/ring0/kernel-ai/venv/bin:/usr/local/bin:/usr/bin
+Environment=KERNEL_AI_NORMAL_SENSOR_SOCKET=/run/kernel-ai-sensor/sensor-security.sock
+Environment=KERNEL_AI_NORMAL_DIR=/var/lib/kernel-ai-normal
+# Oldest whole days are deleted past MAX_GB; writing pauses below MIN_FREE_GB.
+Environment=KERNEL_AI_NORMAL_MAX_GB=3
+Environment=KERNEL_AI_NORMAL_MIN_FREE_GB=4
+ExecStart=/opt/ring0/kernel-ai/venv/bin/python /opt/ring0/kernel-ai/deploy/ebpf/normal_stream_recorder.py
+Restart=on-failure
+RestartSec=5
+StateDirectory=kernel-ai-normal
+StateDirectoryMode=0750
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=64M
+CPUQuota=10%
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+# Connecting to a unix socket needs write access to its inode. '-' because a
+# missing path is fatal under ProtectSystem=strict (226/NAMESPACE), and only one
+# of the two exists on any given host.
+ReadWritePaths=-/run/kernel-ai-sensor -/run/kernel-ai
+
+[Install]
+WantedBy=multi-user.target

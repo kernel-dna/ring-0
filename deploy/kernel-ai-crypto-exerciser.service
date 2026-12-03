@@ -1,0 +1,22 @@
+[Unit]
+Description=kernel-ai crypto exerciser (AF_ALG real kernel crypto generator)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+Environment=CRYPTO_EXERCISER_INTERVAL=0.5
+Environment=CRYPTO_EXERCISER_BURST=6
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/crypto_exerciser.py
+Restart=always
+RestartSec=5
+Nice=15
+CPUQuota=15%
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

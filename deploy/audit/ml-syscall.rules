@@ -1,0 +1,17 @@
+## kernel-ai Stage 6 — security-relevant SYSCALL audit rules (v1)
+## Install (example):
+##   sudo cp deploy/audit/ml-syscall.rules /etc/audit/rules.d/ml-syscall.rules
+##   # optional on x86_64 for legacy names (fork/vfork/open/creat):
+##   sudo cp deploy/audit/ml-syscall-x86_64.rules /etc/audit/rules.d/
+##   sudo augenrules --load
+##   sudo systemctl restart auditd
+##
+## Portable across x86_64 and aarch64. Omits openat/mmap* — too hot for small
+## hosts (fills audit.log). Keep allowlist in sync with collectors/base.py.
+
+-a always,exit -F arch=b64 -S execve,execveat -k ml_syscall
+-a always,exit -F arch=b64 -S clone,clone3 -k ml_syscall
+-a always,exit -F arch=b64 -S connect,accept,accept4,bind,listen -k ml_syscall
+-a always,exit -F arch=b64 -S unlinkat,renameat,renameat2 -k ml_syscall
+-a always,exit -F arch=b64 -S setuid,setreuid,setresuid,setgid,setregid,setresgid -k ml_syscall
+-a always,exit -F arch=b64 -S ptrace,process_vm_writev,memfd_create,userfaultfd -k ml_syscall

@@ -10,12 +10,16 @@ import re
 import time
 from collections import OrderedDict
 
+from kernel_ai.services import organism
+
 SNAPSHOT = os.environ.get("KERNEL_EVENTS_SNAPSHOT", "/run/kernel-ai/kernel-events.json")
 # Names-only view of the sensor's security stream. Whatever the file holds, only
-# the syscall name, its systemd unit, its order, the broker's lane number for its
+# the syscall name, its systemd unit, its order, the errno name of a call the kernel
+# refused (EPERM, EACCES, ENOSYS), the broker's lane number for its
 # process, for a call the broker marked as a mutation the names of the n-gram it
-# completed, and whether the call carried one of the requester's own requests
-# leave this module. The loopback port that decides the last one does not.
+# completed, how often training saw it, whose habit it is and what else was going on
+# (a cause's kind, a unit or timer, seconds), and whether the call carried one of the
+# requester's own requests leave this module. The loopback port that decides the last one does not.
 SECURITY_SNAPSHOT = os.environ.get(
     "KERNEL_SECURITY_NAMES_SNAPSHOT", "/run/kernel-ai/security-names.json"
 )
@@ -41,7 +45,15 @@ _ALERT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _NGRAM_MAX = 8
 _LANES = 1000
 _FRAGMENT_MAX = 96
-_OPTIONAL_FIELDS = ("lanes", "mutations")
+_OPTIONAL_FIELDS = ("denials", "lanes", "bits", "mutations", "kin", "causes")
+# the errno of a call the kernel refused, as the broker names it
+_DENIALS = ("EPERM", "EACCES", "ENOSYS")
+# a Stage 8 step is at most -log2(1e-12) bits
+_BITS_MAX = 40.0
+# what else the broker saw going on at a mutation (Causes in deploy/ebpf/sensor_broker.py)
+_CAUSES = ("session", "package", "timer", "deploy", "start", "none")
+_CAUSE_AGO_MAX = 86400
+_JUDGE_TEXT = re.compile(r"[A-Za-z0-9 ,.:=_-]{1,120}")
 _immune = {"mtime": None, "alerts": {}}
 
 
@@ -104,6 +116,13 @@ def _name_only(event, mine=frozenset(), conns=frozenset()):
     lane = event.get("lane")
     if type(lane) is int and 0 <= lane < _LANES:
         out["lane"] = lane
+    if event.get("denied") in _DENIALS:
+        out["denied"] = event["denied"]
+    bits = event.get("bits")
+    if type(bits) in (int, float) and 0 <= bits <= _BITS_MAX:
+        out["bits"] = round(float(bits), 1)
+    elif "bits" in event and bits is None:
+        out["bits"] = None
     ngram = event.get("ngram")
     if (
         event.get("novel") is True
@@ -113,6 +132,28 @@ def _name_only(event, mine=frozenset(), conns=frozenset()):
     ):
         out["novel"] = True
         out["ngram"] = list(ngram)
+        seen = event.get("seen")
+        if type(seen) is int and seen >= 0:
+            out["seen"] = seen
+        kin = event.get("kin")
+        if isinstance(kin, str) and _UNIT_NAME.fullmatch(kin):
+            out["kin"] = kin
+        cause = _cause(event.get("cause"))
+        if cause:
+            out["cause"] = cause
+    return out
+
+
+def _cause(cause):
+    if not isinstance(cause, dict) or cause.get("kind") not in _CAUSES:
+        return None
+    out = {"kind": cause["kind"]}
+    unit = cause.get("unit")
+    if isinstance(unit, str) and _UNIT_NAME.fullmatch(unit):
+        out["unit"] = unit
+    ago = cause.get("ago")
+    if type(ago) is int and 0 <= ago <= _CAUSE_AGO_MAX:
+        out["ago"] = ago
     return out
 
 
@@ -277,7 +318,7 @@ def get_tape(start, seconds=10, limit=TAPE_EVENTS_MAX):
     if not 1 <= limit <= TAPE_EVENTS_MAX:
         raise ValueError(f"limit must be within 1-{TAPE_EVENTS_MAX}")
     span = tape_span()
-    source = {"kind": "ebpf", "scope": "machine", "stream": "security", "fields": "names, units, lanes, mutations",
+    source = {"kind": "ebpf", "scope": "machine", "stream": "security", "fields": "names, units, denials, lanes, bits, mutations",
               "recorded": "tape"}
     if span is None:
         return {"available": False, "events": [], "source": {**source, "reason": "no-tape"}}
@@ -287,15 +328,19 @@ def get_tape(start, seconds=10, limit=TAPE_EVENTS_MAX):
         for event in _tape_minute(minute):
             if start <= event["t"] < end:
                 events.append(event)
-    sampled = len(events) > limit
+    calls = len(events)
+    sampled = calls > limit
+    if sampled:
+        events = _thin(events, limit)
     return {
         "available": True,
         "at": start,
         "seconds": seconds,
         "span": span,
-        "calls": len(events),
-        "events": _thin(events, limit) if sampled else events,
+        "calls": calls,
+        "events": events,
         "sampled": sampled,
+        "roles": organism.roles(event.get("unit") for event in events),
         "source": source,
     }
 
@@ -358,7 +403,13 @@ def get_kernel_events(*, pids=None, since_seq=0, limit=80, stream="latency", min
     if own and not since:
         # a first poll reaches back to the accept of its connection, made as the page loaded
         bounded_limit = max(bounded_limit, sum(1 for event in events if event["seq"] >= own[0]))
-    events = events[-bounded_limit:]
+    if security and len(events) > bounded_limit:
+        # an attack is a burst, and its verdict comes early in it: a port sweep of 117
+        # connects pushed its mutation out of the last 200 calls before the page asked
+        early = [event for event in events[:-bounded_limit] if event.get("novel")][-(bounded_limit // 4):]
+        events = early + events[len(events) - bounded_limit + len(early):]
+    else:
+        events = events[-bounded_limit:]
     age = max(0.0, time.time() - os.path.getmtime(path))
     source = {
         "kind": "ebpf",
@@ -371,6 +422,9 @@ def get_kernel_events(*, pids=None, since_seq=0, limit=80, stream="latency", min
         declared = {f.strip() for f in str((payload.get("sources") or {}).get("fields") or "").split(",")}
         fields = ["names", "units"] + [f for f in _OPTIONAL_FIELDS if f in declared]
         source["fields"] = ", ".join(fields + (["mine"] if "hops" in declared else []))
+        judge = (payload.get("sources") or {}).get("mutations")
+        if "mutations" in declared and isinstance(judge, str) and _JUDGE_TEXT.fullmatch(judge):
+            source["mutations"] = judge
     else:
         source.update(
             {
@@ -390,6 +444,8 @@ def get_kernel_events(*, pids=None, since_seq=0, limit=80, stream="latency", min
     if own:
         result["conn_seqs"] = own[-16:]
     if security:
+        # the units of the apparatus watching the machine, which the page keeps off its body
+        result["roles"] = organism.roles(event.get("unit") for event in events)
         span = tape_span()
         if span is not None:
             result["tape"] = span

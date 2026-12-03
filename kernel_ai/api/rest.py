@@ -1,8 +1,32 @@
 """REST API under ``/api``."""
+import os
+
 from flask import Blueprint
 from kernel_ai.http import api as h
+from kernel_ai.http.api_handlers.kernel import _connection_port, _loopback_port
 
 bp = Blueprint("api", __name__, url_prefix="/api")
+_names = {}
+
+
+@bp.after_request
+def _you(response):
+    """Every reply behind nginx names its hop and the worker that answered (``X-You: port
+    pid name``) and the requester's connection (``X-You-Conn``): whichever request a page
+    makes, a follow of nginx or of the app can then mark the turns that carried it."""
+    you, conn = _loopback_port(), _connection_port()
+    if you:
+        pid = os.getpid()
+        if pid not in _names:
+            try:
+                with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
+                    _names[pid] = fh.read().strip().split()[0] or "app"
+            except (OSError, IndexError):
+                _names[pid] = "app"
+        response.headers["X-You"] = f"{you} {pid} {_names[pid]}"
+    if conn:
+        response.headers["X-You-Conn"] = str(conn)
+    return response
 
 _API_ROUTES = [
     ("/syscalls-realtime", "syscalls_realtime", h.syscalls_realtime, None),
@@ -34,12 +58,18 @@ _API_ROUTES = [
     ("/process/<int:pid>/cpu", "get_process_cpu", h.get_process_cpu, None),
     ("/process/<int:pid>/fds", "get_process_fds", h.get_process_fds, None),
     ("/process/<int:pid>/lineage", "get_process_lineage", h.get_process_lineage, None),
+    ("/process/<int:pid>/fingerprint", "get_process_fingerprint", h.get_process_fingerprint, None),
     ("/process/<int:pid>/activity", "get_process_activity", h.get_process_activity, None),
     ("/processes-detailed", "get_processes_detailed", h.get_processes_detailed, None),
     ("/ipc-links", "get_ipc_links", h.get_ipc_links, None),
     ("/proc-matrix", "get_proc_matrix", h.get_proc_matrix, None),
     ("/proc-timeline", "get_proc_timeline", h.get_proc_timeline, None),
     ("/proc-timeline-branches", "get_proc_timeline_branches", h.get_proc_timeline_branches, None),
+    ("/process-life", "get_process_life", h.get_process_life, None),
+    ("/process-life/follow", "get_process_life_follow", h.get_process_life_follow, None),
+    ("/process-life/recorded", "get_process_life_recorded", h.get_process_life_recorded, None),
+    ("/process-life/kinds", "get_process_life_kinds", h.get_process_life_kinds, None),
+    ("/process-lives", "get_process_lives", h.get_process_lives, None),
     ("/execution-context", "get_execution_context", h.get_execution_context, None),
     ("/kernel-dna", "kernel_dna", h.kernel_dna, None),
     ("/syscall-genome", "syscall_genome", h.syscall_genome, None),
@@ -52,6 +82,7 @@ _API_ROUTES = [
     ("/processes-realtime", "processes_realtime", h.processes_realtime, None),
     ("/scheduler-pelt", "scheduler_pelt", h.scheduler_pelt, None),
     ("/runqueue", "runqueue", h.runqueue, None),
+    ("/organism", "organism", h.organism, None),
     ("/slabinfo", "slabinfo", h.slabinfo, None),
     ("/wakeups", "wakeups", h.wakeups, None),
     ("/frontend-logs", "ingest_frontend_logs", h.ingest_frontend_logs, ["POST", "OPTIONS"]),

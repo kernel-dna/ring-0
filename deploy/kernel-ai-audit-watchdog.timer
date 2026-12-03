@@ -1,0 +1,11 @@
+[Unit]
+Description=Kernel AI - run the kernel audit feed watchdog every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=kernel-ai-audit-watchdog.service
+
+[Install]
+WantedBy=timers.target

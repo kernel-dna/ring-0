@@ -1,0 +1,59 @@
+Subject: [PATCH] sched/eevdf: fall back to the leftmost entity when nobody is eligible
+
+pick_eevdf() returns NULL when the runqueue has more than one runnable
+entity and entity_eligible() is false for all of them, including curr.
+The single-entity fast path does not do this: it returns that entity
+without the eligibility check.
+
+pick_next_entity() then reads se->sched_delayed. On Linux 6.8 the same
+NULL pointer is used one call up, in pick_next_task_fair():
+
+    se = pick_next_entity(cfs_rq);
+    cfs_rq = group_cfs_rq(se);   /* se->my_q */
+
+That load is se->my_q at offset 0xa0. The fault is
+pick_next_task_fair+0x91, CR2 = 0x00000000000000a0. Retrying the pick
+from the caller does not help: the dereference happens first, and a
+retry that gets NULL again spins with rq->lock held.
+
+The vlag clamp in reweight_eevdf() (1560d1f6eb6b) is already compiled
+into the builds that still fault. Five panics on one Xen HVM guest,
+Ubuntu 6.8.0-1066-aws and then 6.8.0-1063-aws, 2026-10-24 through
+2026-10-28. The task on the CPU was kernel-ai-sensor (futex, nanosleep,
+epoll_pwait), Grafana alloy (nanosleep) and python3 (pselect6). It is
+whichever task called schedule().
+
+If the rbtree still has a leftmost entity, run that instead of returning
+NULL. WARN_ON_ONCE(best) fires when that substitution happens, so the
+broken eligibility stays visible. This does not repair the vruntime
+that rejected every entity.
+
+Signed-off-by: 
+
+---
+ kernel/sched/fair.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -1194,6 +1194,17 @@
+ found:
+ 	if (!best || (curr && entity_before(curr, best)))
+ 		best = curr;
++
++	/*
++	 * The queue has runnable entities, but none was eligible and curr was
++	 * cleared. Returning NULL makes pick_next_entity() load
++	 * se->sched_delayed, and on 6.8 makes pick_next_task_fair() load
++	 * se->my_q (+0xa0). Take the leftmost entity so schedule() can finish.
++	 */
++	if (unlikely(!best)) {
++		best = __pick_first_entity(cfs_rq);
++		WARN_ON_ONCE(best);
++	}
+ 
+ 	return best;
+ }
+-- 
+2.43.0

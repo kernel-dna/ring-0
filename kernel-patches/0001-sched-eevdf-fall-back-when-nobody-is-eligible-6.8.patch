@@ -1,0 +1,39 @@
+Subject: [PATCH 6.8] sched/eevdf: fall back to the leftmost entity when nobody is eligible
+
+Backport onto Linux 6.8.12, the base of Ubuntu linux-aws
+6.8.0-1063.66 and 6.8.0-1066.69. Here the function is pick_eevdf()
+and it takes no `protect` argument. The crashing caller is:
+
+    se = pick_next_entity(cfs_rq);
+    cfs_rq = group_cfs_rq(se);
+
+Observed as pick_next_task_fair+0x91, `mov r14, [rax+0xa0]`, RAX = 0.
+
+Signed-off-by: 
+
+---
+ kernel/sched/fair.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -942,6 +942,16 @@
+ found:
+ 	if (!best || (curr && entity_before(curr, best)))
+ 		best = curr;
++
++	/*
++	 * nr_running > 1, but no entity was eligible. group_cfs_rq() loads
++	 * se->my_q at +0xa0 and panics if this returns NULL. Take the
++	 * leftmost entity so schedule() can finish.
++	 */
++	if (unlikely(!best)) {
++		best = __pick_first_entity(cfs_rq);
++		WARN_ON_ONCE(best);
++	}
+ 
+ 	return best;
+ }
+-- 
+2.43.0

@@ -223,6 +223,13 @@ class MLWorker:
         self._stage8_scored_at = -1
         self._stage8_refused: str | None = None
         self._stage8_pid_marks: dict[int, int] = {}
+        # On the socket stream Stage 8 is the per-call judge the names broker runs too;
+        # rebuilt whenever the scorer loads another artifact.
+        self._judge = None
+        self._judge_markov = None
+        self._stage8_verdicts: list = []
+        self._stage8_peak: tuple[float, int] | None = None
+        self._stage8_emitted: dict[str, float] = {}
         if self.cfg.enable_stage8:
             from kernel_ai.ml.sequence_deep import DeepSequenceScorer
 
@@ -420,6 +427,11 @@ class MLWorker:
             events = self.seq_socket_source.drain()
             if events:
                 self.seq_tracker.update_stream(events)
+                if self.cfg.enable_stage8:
+                    try:
+                        self._judge_stream(events)
+                    except Exception as exc:  # noqa: BLE001 - Stage 8 must not cost Stage 4 its tick
+                        logger.warning("stage8 judging failed: %s", exc)
             return True
         if self.seq_sampler is not None:
             # Burst of rapid sub-samples: parked daemons still yield X,X,X (normal),
@@ -487,20 +499,120 @@ class MLWorker:
         )
         return anomaly, pid
 
-    def _tick_stage8(self) -> dict | None:
-        """Stage 8: score reconstructed syscall tokens if a Markov model is ready."""
-        if self.deep_scorer is None or self.seq_tracker is None:
+    def _stage8_judge(self):
+        """The judge over the scorer's current Markov artifact, or None without one."""
+        if self.deep_scorer is None:
             return None
+        self.deep_scorer.maybe_reload()
+        markov = self.deep_scorer.markov
+        if not markov.ready:
+            return None
+        if markov is not self._judge_markov:
+            from kernel_ai.ml.sequence_deep.judge import Judge, Transitions
+
+            warn, _ = self.deep_scorer.warn_crit(self.cfg)
+            window = self.cfg.stage8_window
+            self._judge = Judge(Transitions(markov.state_dict()), threshold=warn, window=window,
+                                min_tokens=max(8, window // 4), max_lanes=self.cfg.stage8_judge_lanes)
+            self._judge_markov = markov
+            self._stage8_refused = None
+            logger.info("Stage 8 judge: %s tokens, %s, threshold %.2f", self._judge.tokens,
+                        "unit context" if markov.contextual else "no context", warn)
+        return self._judge
+
+    def _judge_stream(self, events) -> None:
+        """Every call of the socket stream through the judge, in order; verdicts wait
+        for :meth:`_tick_stage8`."""
+        judge = self._stage8_judge()
+        if judge is None:
+            return
+        from kernel_ai.ml.sequence_deep.judge import arg_token, comm_context
+
+        for ev in events:
+            if ev.context is None and judge.tokens != "name":
+                # A collector from before the sensor sent contexts and arguments: its
+                # tokens are bare names, every one of them unseen by this artifact.
+                if self._stage8_refused != judge.tokens:
+                    self._stage8_refused = judge.tokens
+                    logger.warning("Stage 8 idle: artifact is over %r tokens, the collector sends names only",
+                                   judge.tokens)
+                return
+            token = arg_token(ev.args, ev.syscall, judge.tokens)
+            context = ev.context or comm_context(ev.comm)
+            _, score, verdict = judge.observe(ev.pid, token, context)
+            if score is not None and (self._stage8_peak is None or score > self._stage8_peak[0]):
+                self._stage8_peak = (score, ev.pid)
+            if verdict is not None:
+                self._stage8_verdicts.append((verdict, ev.pid, context))
+
+    def _tick_stage8_judged(self) -> list[dict]:
+        verdicts, self._stage8_verdicts = self._stage8_verdicts, []
+        now = time.time()
+        if self._judge is not None and (now - self._last_stage8_log) >= self.cfg.stage8_log_every_sec:
+            self._last_stage8_log = now
+            peak, self._stage8_peak = self._stage8_peak, None
+            logger.info("Stage 8 judge: highest window %s (pid=%s), threshold %.2f, %d lanes",
+                        f"{peak[0]:.3f}" if peak else "-", peak[1] if peak else None,
+                        self._judge.threshold, len(self._judge.lanes))
+        if not verdicts:
+            return []
+        from kernel_ai.ml.sequence_deep.judge import call_name, public_context
+
+        loudest: dict[str, tuple] = {}
+        for verdict, pid, context in verdicts:
+            if context not in loudest or verdict.score > loudest[context][0].score:
+                loudest[context] = (verdict, pid)
+            # The arguments stay in the journal: the anomaly is public on /api/ml-anomalies.
+            logger.info("stage8: verdict pid=%s %s score=%.3f worst=%s→%s (%.1f nats)", pid, context,
+                        verdict.score, verdict.worst[0], verdict.worst[1], verdict.worst_nats)
+            if pid and not self.seq_tracker.is_quarantined(pid):
+                dropped = self.seq_tracker.quarantine(pid)
+                logger.info("stage8: quarantined pid=%s, withdrew %d unflushed n-gram observations",
+                            pid, dropped)
+        # The cooldown is a unit's own: the page marks every verdict, and one unit's
+        # verdicts must not swallow another's report
+        cooldown = self.cfg.stage8_cooldown_sec
+        self._stage8_emitted = {c: t for c, t in self._stage8_emitted.items() if now - t < cooldown}
+        anomalies = []
+        for context, (verdict, pid) in loudest.items():
+            if context in self._stage8_emitted:
+                continue
+            self._stage8_emitted[context] = now
+            seen, kin = self._judge.t.kin(*verdict.worst, own=context)
+            anomalies.append(self.deep_scorer.build_anomaly({
+                "model": "markov",
+                "neg_avg_logprob": round(verdict.score, 4),
+                "worst_neg_logprob": round(verdict.worst_nats, 4),
+                "worst_tokens": [call_name(t) for t in verdict.worst],
+                "worst_seen": seen,
+                "worst_kin": public_context(kin),
+                "window_len": self._judge.window,
+                "pid": pid,
+            }, self.cfg))
+        return anomalies
+
+    def _tick_stage8(self) -> list[dict]:
+        """Stage 8's anomalies of the tick: the judge's on the socket stream, else the
+        least likely procfs window's."""
+        if self.deep_scorer is None or self.seq_tracker is None:
+            return []
+        if self.seq_socket_source is not None:
+            return self._tick_stage8_judged()
+        anomaly = self._tick_stage8_sampled()
+        return [anomaly] if anomaly is not None else []
+
+    def _tick_stage8_sampled(self) -> dict | None:
+        """Stage 8 over the procfs sampler: score reconstructed syscall tokens if a Markov model is ready."""
         self.deep_scorer.maybe_reload()
         if not self.deep_scorer.ready:
             return None
-        # The tracker reads names; an artifact over argument tokens (replay --tokens) would
-        # see every live call as unseen
+        # The procfs sampler reads names; an artifact over argument tokens would see
+        # every sampled call as unseen
         tokens_kind = (self.deep_scorer.markov.meta or {}).get("tokens", "name")
         if tokens_kind != "name":
             if self._stage8_refused != tokens_kind:
                 self._stage8_refused = tokens_kind
-                logger.warning("Stage 8 idle: artifact is over %r tokens, the live tracker gives names", tokens_kind)
+                logger.warning("Stage 8 idle: artifact is over %r tokens, the procfs sampler gives names", tokens_kind)
             return None
         # Same frozen-window trap as Stage 4, and Stage 8 keeps its own mark because
         # both stages read the tracker in the same tick.
@@ -790,9 +902,7 @@ class MLWorker:
         # Stage 8: deep sequence (Markov/LSTM) — stub no-op without artifact.
         if self.cfg.enable_stage8:
             try:
-                deep_anom = self._tick_stage8()
-                if deep_anom is not None:
-                    anomalies.append(deep_anom)
+                anomalies.extend(self._tick_stage8())
             except Exception as exc:  # noqa: BLE001
                 logger.warning("stage8 scoring failed: %s", exc)
 

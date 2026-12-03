@@ -1,0 +1,88 @@
+# Systemd: Gunicorn на 127.0.0.1:8000 — тот же порт, что в deploy/nginx/kernel-ai-site.conf (upstream).
+# Install: sudo useradd --system --no-create-home --shell /usr/sbin/nologin kernel-ai
+#          sudo chgrp kernel-ai logs logs/frontend-events.jsonl
+#          sudo chmod 2775 logs && sudo chmod 664 logs/frontend-events.jsonl
+#          sudo chown root:kernel-ai /etc/kernel-ai/elastic.env && sudo chmod 640 /etc/kernel-ai/elastic.env
+#          sudo cp deploy/kernel-ai.service /etc/systemd/system/kernel-ai.service
+#          sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai
+#
+# On the live host the sandbox below is applied through a drop-in at
+# /etc/systemd/system/kernel-ai.service.d/hardening.conf, so it can be lifted
+# without editing this file.
+
+[Unit]
+Description=Kernel AI visualization (Gunicorn)
+After=network.target
+
+[Service]
+Type=simple
+# The backend is internet-facing, so it gets its own account: no sudo rights, no
+# capabilities, nothing to escalate to if the app is ever exploited.
+User=kernel-ai
+Group=kernel-ai
+WorkingDirectory=/opt/ring0/kernel-ai
+Environment=PATH=/opt/ring0/kernel-ai/venv/bin:/usr/local/bin:/usr/bin
+Environment=LOG_FORMAT=json
+Environment=LOG_LEVEL=INFO
+Environment=LOG_SERVICE_NAME=kernel-ai-backend
+# Optional: Sentry error tracking
+# Environment=SENTRY_DSN=https://<public_key>@<org>.ingest.<region>.sentry.io/<project_id>
+# Environment=SENTRY_ENVIRONMENT=production
+# Environment=SENTRY_RELEASE=kernel-ai@1.0.0
+# Environment=SENTRY_SEND_DEFAULT_PII=false
+# Environment=SENTRY_TRACES_SAMPLE_RATE=0.0
+# Environment=SENTRY_TEST_ENDPOINT_ENABLED=false
+# Environment=SENTRY_TEST_ENDPOINT_TOKEN=change-me
+# Optional: multi-worker Prometheus
+# See deploy/PROMETHEUS_MULTIPROC.md for full runbook.
+# Environment=PROMETHEUS_MULTIPROC_DIR=/var/lib/kernel-ai/prometheus
+# ExecStartPre=/bin/sh -c 'rm -rf /var/lib/kernel-ai/prometheus/* || true'
+# Recommended for multiprocess metrics correctness:
+# add "-c /opt/ring0/kernel-ai/gunicorn.conf.py" to ExecStart.
+ExecStart=/opt/ring0/kernel-ai/venv/bin/gunicorn \
+    --bind 127.0.0.1:8000 \
+    --workers 2 \
+    --threads 4 \
+    --timeout 120 \
+    kernel_ai.webapp:app
+Restart=always
+RestartSec=5
+
+# --- Sandbox -----------------------------------------------------------------
+# ProtectProc and ProcSubset stay at their defaults on purpose: reading /proc of
+# other processes is what this service exists for, and either option blinds it.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# libpq looks for $HOME/.postgresql/postgresql.crt. ProtectHome=yes makes
+# /home/kernel-ai unreadable (EACCES) and the ML read-API dies. PrivateTmp
+# /tmp is empty, so the default cert path is simply absent. Not a sandbox lift.
+Environment=HOME=/tmp
+UMask=0027
+# Filebeat ships this file into the SIEM as kernel_ai.frontend, so it has to
+# stay writable while the rest of the tree does not.
+ReadWritePaths=/opt/ring0/kernel-ai/logs
+
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# Python, psycopg and the ss/ip/tracepath/ausyscall helpers all live inside
+# @system-service; anything outside it would be a surprise worth failing on.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="980" viewBox="0 0 1600 980">
+  <!-- Editable SVG for Figma: drag onto canvas � Ungroup � edit text (Inter) -->
+  <rect width="1600" height="980" fill="#F7F8FA"/>
+
+  <text x="32" y="36" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="22" font-weight="700" fill="#111827">0: A>1KB85 ?@52@0I05BAO 2 AB@>:C ;>30 (SQL injection � stdout)</text>
+  <text x="32" y="58" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#6B7280">ring-0.sh � :59A 2026-07-05 � POST /api/frontend-logs � IP 185.115.7.123 � ?;>A:85 ECS-:;NG8 :0: =0 ?@>45</text>
+
+  <!-- column headers -->
+  <rect x="20" y="78" width="280" height="34" rx="8" fill="#FEE2E2"/>
+  <text x="32" y="100" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#991B1B">1. E>4OI89 HTTP-70?@>A</text>
+
+  <rect x="316" y="78" width="280" height="34" rx="8" fill="#E0E7FF"/>
+  <text x="328" y="100" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#3730A3">2. @54AB02;5=85 2> Flask</text>
+
+  <rect x="612" y="78" width="300" height="34" rx="8" fill="#DBEAFE"/>
+  <text x="624" y="100" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#1E40AF">3. !B@C:BC@8@>20==>5 A>1KB85</text>
+
+  <rect x="928" y="78" width="300" height="34" rx="8" fill="#FEF3C7"/>
+  <text x="940" y="100" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#92400E">4. LogRecord (stdlib logging)</text>
+
+  <rect x="1244" y="78" width="336" height="34" rx="8" fill="#D1FAE5"/>
+  <text x="1256" y="100" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#065F46">5. JSON-AB@>:0 � stdout</text>
+
+  <!-- COL 1 -->
+  <rect x="20" y="124" width="280" height="520" rx="12" fill="#fff" stroke="#FECACA"/>
+  <text x="36" y="150" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700" fill="#991B1B">59AB285 2=5H=53> :;85=B0</text>
+  <rect x="36" y="162" width="248" height="150" rx="8" fill="#FEF2F2" stroke="#FECACA"/>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#7F1D1D">
+    <text x="48" y="182">POST /api/frontend-logs HTTP/1.1</text>
+    <text x="48" y="200">Host: ring-0.sh</text>
+    <text x="48" y="218">Content-Type: application/</text>
+    <text x="48" y="234">  x-www-form-urlencoded</text>
+    <text x="48" y="252">User-Agent: curl/7.81.0</text>
+    <text x="48" y="278" font-weight="700" fill="#B91C1C">q=1 UnIoN SeLeCt 1</text>
+    <text x="48" y="294" font-weight="700" fill="#B91C1C">information_schema</text>
+  </g>
+  <text x="36" y="340" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="600" fill="#374151">>=B5:AB</text>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#4B5563">
+    <text x="36" y="362">source.ip: 185.115.7.123</text>
+    <text x="36" y="382">method: POST</text>
+    <text x="36" y="402">path: /api/frontend-logs</text>
+    <text x="36" y="422">status (8B>3): 400</text>
+    <text x="36" y="442">?@>B>:>;: HTTPS � nginx � Flask</text>
+  </g>
+  <rect x="36" y="460" width="248" height="70" rx="8" fill="#FFF7ED" stroke="#FDBA74"/>
+  <text x="48" y="482" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#9A3412">>:0 MB> B>;L:> D0:B 70?@>A0.</text>
+  <text x="48" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#9A3412">>30 5IQ =5B. =B5@?@5B0F8O</text>
+  <text x="48" y="518" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#9A3412">�SQLi�  ?>765, 2 SIEM-?@028;5.</text>
+
+  <!-- COL 2 -->
+  <rect x="316" y="124" width="280" height="520" rx="12" fill="#fff" stroke="#C7D2FE"/>
+  <text x="332" y="150" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700" fill="#3730A3">hooks.py � request context</text>
+  <text x="332" y="176" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="600" fill="#4338CA">before_request</text>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#312E81">
+    <text x="332" y="196">g.request_id = uuid / X-Request-ID</text>
+    <text x="332" y="214">g.request_started_ns = &</text>
+    <text x="332" y="232">g.req_body_content, g.req_body_bytes</text>
+    <text x="332" y="250">  = _capture_body()</text>
+  </g>
+  <rect x="332" y="266" width="248" height="130" rx="8" fill="#EEF2FF" stroke="#C7D2FE"/>
+  <text x="344" y="286" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#3730A3">_capture_body() (?@>4)</text>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#4338CA">
+    <text x="344" y="308">methods: POST/PUT/PATCH/DELETE</text>
+    <text x="344" y="326">read d 64 KiB � types: json/form/text</text>
+    <text x="344" y="344">mask: password, pwd, token& � ***MASKED***</text>
+    <text x="344" y="362">log truncate d 2048 � fail-safe try/except</text>
+    <text x="344" y="380">IP 745AL 2 g  :;04QBAO</text>
+  </g>
+  <text x="332" y="426" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="600" fill="#4338CA">after_request</text>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#4B5563">
+    <text x="332" y="448">source.ip � XFF / remote_addr</text>
+    <text x="332" y="468">status � response.status_code (400)</text>
+    <text x="332" y="488">A>1@0BL event_data + logger.info(&)</text>
+  </g>
+  <rect x="332" y="508" width="248" height="50" rx="8" fill="#FEF3C7" stroke="#FDE68A"/>
+  <text x="344" y="528" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#92400E">1J5:BK Flask / g  5IQ 2 RAM.</text>
+  <text x="344" y="546" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#92400E">-B> =5 D09; 8 =5 SIEM-4>:C<5=B.</text>
+
+  <!-- COL 3 -->
+  <rect x="612" y="124" width="300" height="520" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="628" y="150" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700" fill="#1E40AF">event_data: dict (?;>A:85 :;NG8)</text>
+  <rect x="628" y="162" width="268" height="360" rx="8" fill="#fff" stroke="#BFDBFE"/>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#1E3A8A">
+    <text x="640" y="182">{</text>
+    <text x="648" y="200">"event.dataset": "kernel_ai.http",</text>
+    <text x="648" y="218">"event.category": "web",</text>
+    <text x="648" y="236">"event.type": "access",</text>
+    <text x="648" y="254">"request.id": "20c65b93&",</text>
+    <text x="648" y="272">"source.ip": "185.115.7.123",</text>
+    <text x="648" y="290">"http.request.method": "POST",</text>
+    <text x="648" y="308">"url.path": "/api/frontend-logs",</text>
+    <text x="648" y="326">"url.query": "",</text>
+    <text x="648" y="344">"http.response.status_code": 400,</text>
+    <text x="648" y="362">"user_agent.original": "curl/&",</text>
+    <text x="648" y="380">"http.request.body.content":</text>
+    <text x="648" y="398" fill="#B91C1C">  "q=1 UnIoN SeLeCt 1&",</text>
+    <text x="648" y="416">"event.duration": &</text>
+    <text x="640" y="440">}</text>
+  </g>
+  <text x="628" y="546" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#1D4ED8">5B event.action. message="http_request"</text>
+  <text x="628" y="564" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#1D4ED8">?>O28BAO =0 LogRecord / 2 JSON.</text>
+  <text x="628" y="590" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#6B7280">!>1@0=> 2 after_request � hooks.py</text>
+
+  <!-- COL 4 -->
+  <rect x="928" y="124" width="300" height="520" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="944" y="150" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700" fill="#92400E">logger.info � makeRecord()</text>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#78350F">
+    <text x="944" y="178">_http_access_logger.info(</text>
+    <text x="944" y="196">  "http_request",</text>
+    <text x="944" y="214">  extra={"event_data": event_data}</text>
+    <text x="944" y="232">)</text>
+  </g>
+  <rect x="944" y="250" width="268" height="220" rx="8" fill="#fff" stroke="#FDE68A"/>
+  <text x="956" y="270" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" font-weight="700" fill="#92400E">LogRecord (2 ?0<OB8)</text>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#78350F">
+    <text x="956" y="294">name = "kernel_ai.http.access"</text>
+    <text x="956" y="312">msg = "http_request"</text>
+    <text x="956" y="330">levelname = "INFO"</text>
+    <text x="956" y="348">pathname H hooks.py</text>
+    <text x="956" y="366">event_data = &lt;dict 87 :>;. 3&gt;</text>
+    <text x="956" y="392">(0B@81CB G5@57 extra=)</text>
+  </g>
+  <text x="944" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#92400E">0;LH5:</text>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#78350F">
+    <text x="944" y="522">JsonLogFormatter.format(record)</text>
+    <text x="944" y="542">� merge 107>2KE ?>;59 + event_data</text>
+    <text x="944" y="562">� json.dumps � str</text>
+    <text x="944" y="582">StreamHandler.emit � stdout</text>
+  </g>
+
+  <!-- COL 5 -->
+  <rect x="1244" y="124" width="336" height="520" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="1260" y="150" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="700" fill="#065F46">4=0 NDJSON-AB@>:0 (?@>4)</text>
+  <rect x="1260" y="162" width="304" height="340" rx="8" fill="#fff" stroke="#A7F3D0"/>
+  <g font-family="ui-monospace,Menlo,monospace" font-size="9" fill="#064E3B">
+    <text x="1272" y="182">{</text>
+    <text x="1280" y="200">"@timestamp": "2026-07-05T&",</text>
+    <text x="1280" y="216">"log.level": "info",</text>
+    <text x="1280" y="232">"message": "http_request",</text>
+    <text x="1280" y="248">"service.name": "kernel-ai-backend",</text>
+    <text x="1280" y="264">"logger.name": "kernel_ai.http.access",</text>
+    <text x="1280" y="280">"event.dataset": "kernel_ai.http",</text>
+    <text x="1280" y="296">"event.category": "web",</text>
+    <text x="1280" y="312">"event.type": "access",</text>
+    <text x="1280" y="328">"source.ip": "185.115.7.123",</text>
+    <text x="1280" y="344">"url.path": "/api/frontend-logs",</text>
+    <text x="1280" y="360">"http.response.status_code": 400,</text>
+    <text x="1280" y="376">"http.request.body.content":</text>
+    <text x="1280" y="392" fill="#B91C1C">  "q=1 UnIoN SeLeCt 1&"</text>
+    <text x="1272" y="416">}</text>
+  </g>
+  <text x="1260" y="526" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#047857">;>A:85 :;NG8 A B>G:0<8 2 >4=>9 AB@>:5.</text>
+  <text x="1260" y="544" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#047857">systemd � journald (kernel-ai.service)</text>
+  <text x="1260" y="570" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#6B7280">SIEM 40;LH5 ?0@A8B !" #, =5 dict.</text>
+  <text x="1260" y="588" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="10" fill="#6B7280">;>65==>ABL <>65B ?>O28BLAO =0 ingest/UI.</text>
+
+  <!-- bottom flow -->
+  <rect x="20" y="664" width="1560" height="88" rx="12" fill="#fff" stroke="#E5E7EB"/>
+  <text x="36" y="690" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#111827">End-to-end (?@>4 ring-0.sh)</text>
+  <text x="36" y="716" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#374151">Attacker HTTPS � nginx (edge log 157 body) � Flask hooks � event_data � LogRecord � JsonLogFormatter � stdout � journald � Filebeat ndjson � kai_lower � Elasticsearch � Detection Rule � Alert / Slack</text>
+  <text x="36" y="738" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#6B7280">0@0;;5;L=>: nginx json_analytics � kernel_ai.nginx (?>?KB:8). Body-SQLi 682QB B>;L:> 2 kernel_ai.http.</text>
+
+  <!-- tips -->
+  <rect x="20" y="768" width="770" height="180" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="36" y="796" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#065F46">06=> ?><=8BL</text>
+  <text x="36" y="822" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">" >335@ ?8H5B D0:B access; �MB> SQLi� @5H05B Detection Rule ?> ?>;O<.</text>
+  <text x="36" y="846" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">" Payload UnIoN ?@>E>48B 2A5 AB0488 1�5 2 http.request.body.content.</text>
+  <text x="36" y="870" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">" message = http_request; event.type = access (=5 event.action).</text>
+  <text x="36" y="894" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#064E3B">" 0 stdout  ?;>A:89 JSON; kai_lower.body ;>28B @538AB@ =0 ingest.</text>
+  <text x="36" y="926" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#047857">>4: kernel_ai/hooks.py � logging_setup.py � deploy/kernel-ai.service</text>
+
+  <rect x="810" y="768" width="770" height="180" rx="12" fill="#FFF7ED" stroke="#FDBA74"/>
+  <text x="826" y="796" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#9A3412">8<8BK 8 70I8B0 (?@>4)</text>
+  <text x="826" y="822" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#9A3412">" 0A:8@>20=85 A5:@5B>2 4> 70?8A8 2 ;>3</text>
+  <text x="826" y="846" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#9A3412">" 8<8B GB5=8O body 8 >1@57:0 2 ;>35</text>
+  <text x="826" y="870" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#9A3412">" 5 ;>38@C5< 18=0@L / >3@><=K5 upload</text>
+  <text x="826" y="894" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#9A3412">" Capture 2 try/except  ;>3 =5 @>=O5B HTTP</text>
+  <text x="826" y="926" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" fill="#C2410C">Figma: A:0G09 SVG � drag =0 canvas � Ungroup � ?@02L B5:AB</text>
+</svg>

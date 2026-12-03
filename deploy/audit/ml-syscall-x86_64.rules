@@ -1,0 +1,7 @@
+## Optional x86_64 extras — legacy syscall names absent on aarch64.
+## Only install on amd64 hosts:
+##   sudo cp deploy/audit/ml-syscall-x86_64.rules /etc/audit/rules.d/
+##   sudo augenrules --load
+
+-a always,exit -F arch=b64 -S fork,vfork -k ml_syscall
+-a always,exit -F arch=b64 -S open,creat -k ml_syscall

@@ -61,6 +61,15 @@ def _refresh_markov(cfg: MLConfig, metrics: dict) -> None:
         return
     if (getattr(cfg, "stage8_backend", "markov") or "markov") != "markov":
         return
+    from kernel_ai.ml.sequence_deep.judge import calibrated_threshold, load_state
+
+    current = load_state(getattr(cfg, "stage8_markov_path", "") or "")
+    if current is not None and calibrated_threshold(current.get("meta")) is not None:
+        # Trained on the recorded normal days with units and arguments, its threshold
+        # chosen by replay: n-gram counts of names would only make it worse.
+        logger.info("Stage 8 Markov not rebuilt: %s is calibrated (%s)",
+                    cfg.stage8_markov_path, current.get("meta"))
+        return
     try:
         from kernel_ai.ml.sequence_deep.train_markov import train_markov
 

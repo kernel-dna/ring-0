@@ -1,0 +1,41 @@
+# kernel-ai wakeup collector.
+#
+# A wakeup is an event, not a state: no file under /proc remembers that one task
+# made another runnable. The only source is the sched_wakeup tracepoint, so this
+# service samples it in a tracing instance of its own for a fraction of a second
+# at a time and publishes /run/kernel-ai/wakeups.json for the backend to read.
+#
+# Install: sudo cp deploy/kernel-ai-wakeups.service /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai-wakeups
+[Unit]
+Description=kernel-ai wakeup collector (sampled sched_wakeup, for the SCHEDULER card)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=WAKEUPS_OUT=/run/kernel-ai/wakeups.json
+Environment=WAKEUPS_INTERVAL=5
+Environment=WAKEUPS_WINDOW=0.25
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/wakeup_collector.py
+Restart=always
+RestartSec=5
+Nice=10
+ProtectHome=yes
+# The whole filesystem stays read-only except the one directory this needs:
+# turning an event on means writing into tracefs. ProtectKernelTunables is
+# deliberately absent because it would close tracefs along with /proc/sys.
+ProtectSystem=strict
+ReadWritePaths=/sys/kernel/tracing
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,43 @@
+{
+  "rule_id": "kernel-ai-audit-feed-stopped",
+  "name": "Host telemetry: audit feed stopped",
+  "description": "The audit feed watchdog reported that kernel auditing was switched off, or that it was on but nothing had been written for half an hour. Both states blind every host-level detection at once, and both happen quietly: on 2026-08-11 a systemd upgrade turned the switch off and the loss went unnoticed for 30 hours. An attacker with CAP_AUDIT_CONTROL would do the same thing on purpose before touching anything else.",
+  "type": "query",
+  "language": "kuery",
+  "query": "event.dataset:\"system.syslog\" and process.name:\"audit-feed-watchdog\"",
+  "index": ["filebeat-*"],
+  "severity": "medium",
+  "risk_score": 47,
+  "interval": "10m",
+  "from": "now-20m",
+  "enabled": true,
+  "tags": ["kernel-ai", "host", "telemetry-health", "ring-0.sh"],
+  "false_positives": [
+    "A package upgrade of systemd or auditd: the watchdog re-arms the switch and reports it, which is the intended behaviour rather than an attack."
+  ],
+  "note": "The message says which of the two failures happened. 'was disabled, watchdog re-enabled it' means the feed is already back; 'could not be re-enabled' means host telemetry is still down and needs hands. Check what else ran in that minute — /var/log/apt/history.log for an unattended upgrade, system.auth for a login.",
+  "threat": [
+    {
+      "framework": "MITRE ATT&CK",
+      "tactic": {
+        "id": "TA0005",
+        "name": "Defense Evasion",
+        "reference": "https://attack.mitre.org/tactics/TA0005/"
+      },
+      "technique": [
+        {
+          "id": "T1562",
+          "name": "Impair Defenses",
+          "reference": "https://attack.mitre.org/techniques/T1562/",
+          "subtechnique": [
+            {
+              "id": "T1562.001",
+              "name": "Disable or Modify Tools",
+              "reference": "https://attack.mitre.org/techniques/T1562/001/"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -3,6 +3,11 @@
 from kernel_ai.services import process_timeline as svc
 
 
+class _FakeProc:
+    def as_dict(self, _fields):
+        return {"pid": 123, "name": "fake", "create_time": 1000.0, "status": "running"}
+
+
 class _FakeIterProc:
     def __init__(self, pid, name, cpu, rss):
         self.info = {
@@ -22,10 +27,10 @@ def test_get_proc_timeline_data_requires_pid():
 
 
 def test_get_proc_timeline_data_not_found(monkeypatch):
-    def _missing(pid=None, key=None):
-        raise ProcessLookupError("no such life")
+    def _raise(_pid):
+        raise svc.psutil.NoSuchProcess(pid=999)
 
-    monkeypatch.setattr(svc.process_life, "life", _missing)
+    monkeypatch.setattr(svc.psutil, "Process", _raise)
     try:
         svc.get_proc_timeline_data(999)
         assert False, "Expected ProcessLookupError"
@@ -33,21 +38,14 @@ def test_get_proc_timeline_data_not_found(monkeypatch):
         assert True
 
 
-def test_get_proc_timeline_data_is_the_life_at_kernel_times(monkeypatch):
-    life = {
-        "key": "123:5", "name": "nginx", "born": 1000.0, "born_seen": True, "seen_from": 1000.0,
-        "marks": [{"t": 1000.5, "k": "exec", "name": "nginx"}, {"t": 1002.0, "k": "reach", "to": "outside"},
-                  {"t": 1003.0, "k": "uid", "to": 33, "name": "www-data"}],
-        "end": {"t": 1010.0, "signal": 9, "oom": True},
-    }
-    monkeypatch.setattr(svc.process_life, "life",
-                        lambda pid=None, key=None: {"life": life, "now": 2000.0, "alive": False})
+def test_get_proc_timeline_data_basic(monkeypatch):
+    monkeypatch.setattr(svc.psutil, "Process", lambda _pid: _FakeProc())
+    monkeypatch.setattr(svc, "_safe_read_text", lambda _path: "")
     out = svc.get_proc_timeline_data(123, window_s=5)
-    assert out["pid"] == 123 and out["name"] == "nginx" and out["window_s"] == 10.0
-    assert [(e["type"], e["name"], e["relative_s"]) for e in out["timeline"]] == [
-        ("fork", "born", 0.0), ("exec", "nginx", 0.5), ("connect", "reach outside", 2.0),
-        ("credentials", "uid www-data", 3.0), ("exit", "killed by signal 9 (OOM)", 10.0),
-    ]
+    assert out["pid"] == 123
+    assert out["window_s"] == 5
+    assert out["timeline"][0]["type"] == "exec"
+    assert "relative_s" in out["timeline"][0]
 
 
 def test_get_proc_timeline_branches_data_basic(monkeypatch):

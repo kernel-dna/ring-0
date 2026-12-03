@@ -152,9 +152,17 @@ class SyscallEvent:
     uid: int
     comm: str
     syscall: str
+    # Only the sensor collector knows these: the unit (or comm) Stage 8 keys the call
+    # by, and the arguments its token alphabet reads (see sequence_deep.judge).
+    context: str | None = None
+    args: dict | None = None
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), separators=(",", ":"))
+        data = asdict(self)
+        for key in ("context", "args"):
+            if data[key] is None:
+                del data[key]
+        return json.dumps(data, separators=(",", ":"))
 
     @classmethod
     def from_mapping(cls, data: dict) -> "SyscallEvent | None":
@@ -162,15 +170,34 @@ class SyscallEvent:
             syscall = str(data.get("syscall") or "").strip()
             if not syscall:
                 return None
+            context = data.get("context")
             return cls(
                 ts=float(data.get("ts") or 0.0),
                 pid=int(data.get("pid")),
                 uid=int(data.get("uid") or 0),
                 comm=str(data.get("comm") or "?")[:64],
                 syscall=syscall[:64],
+                context=context[:96] if isinstance(context, str) and context else None,
+                args=_call_args(data.get("args")),
             )
         except (TypeError, ValueError):
             return None
+
+
+def _call_args(raw) -> dict | None:
+    """The path and socket address of a call, and nothing else a datagram might carry."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    if isinstance(raw.get("path"), str):
+        out["path"] = raw["path"][:256]
+    sa = raw.get("sockaddr")
+    if isinstance(sa, dict):
+        clean = {k: sa[k] for k in ("family", "addr") if isinstance(sa.get(k), str)}
+        if type(sa.get("port")) is int:
+            clean["port"] = sa["port"]
+        out["sockaddr"] = clean
+    return out or None
 
 
 def encode_events(events: Iterable[SyscallEvent]) -> bytes:

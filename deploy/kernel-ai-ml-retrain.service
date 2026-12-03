@@ -1,0 +1,41 @@
+# Systemd: one-shot drift-aware retrain, triggered by kernel-ai-ml-retrain.timer.
+# Retrains IsolationForest on clean recent data (poison-guarded) + rebuilds the
+# Stage 4 STIDE profile from ml_syscall_ngrams (audit/L2). Registers a new
+# MLflow model version. The running kernel-ai-ml worker hot-reloads artifacts.
+# STIDE-only: append --stide-only to ExecStart.
+#
+# Install (alongside the .timer):
+#   sudo cp deploy/kernel-ai-ml-retrain.service /etc/systemd/system/
+#   sudo cp deploy/kernel-ai-ml-retrain.timer   /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai-ml-retrain.timer
+#   systemctl list-timers kernel-ai-ml-retrain.timer
+#   # run once now: sudo systemctl start kernel-ai-ml-retrain.service
+
+[Unit]
+Description=Kernel AI - drift-aware ML retrain (one-shot)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/ring0/kernel-ai
+Environment=PATH=/opt/ring0/kernel-ai/venv/bin:/usr/local/bin:/usr/bin
+Environment=LOG_FORMAT=json
+Environment=LOG_LEVEL=INFO
+Environment=LOG_SERVICE_NAME=kernel-ai-ml-retrain
+EnvironmentFile=-/etc/kernel-ai/ml.env
+# Same DSN override as the worker on PROD:
+# Environment=KERNEL_AI_ML_DSN=postgresql://user:pass@host-2:5432/kernel_ai_ml
+
+# Daily: IsolationForest + STIDE + HTTP-attempt (Stage 9, skipped if no labels).
+# Append "--only-if-drift" to skip IF when quiet (STIDE/HTTP still refresh).
+# Append "--stide-only" for STIDE + HTTP, no IsolationForest.
+# KERNEL_AI_ML_HTTP_RETRAIN=false disables the HTTP champion/challenger step.
+ExecStart=/opt/ring0/kernel-ai/venv/bin/python -m kernel_ai.ml.retrain --min-samples 100
+
+# Training is short but bursty; give it room and keep it low priority.
+MemoryMax=900M
+CPUWeight=20
+Nice=15
