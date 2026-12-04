@@ -1,0 +1,31 @@
+# Reports when the ML syscall sequence feed dies. See deploy/ml_feed_watchdog.sh
+# for the two PROD failures it was written against.
+# Install: sudo cp deploy/ml_feed_watchdog.sh /usr/local/sbin/ml-feed-watchdog
+#          sudo chmod 755 /usr/local/sbin/ml-feed-watchdog
+#          sudo cp deploy/kernel-ai-ml-feed-watchdog.{service,timer} /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now kernel-ai-ml-feed-watchdog.timer
+
+[Unit]
+Description=Kernel AI - ML syscall feed watchdog
+Documentation=file:///opt/ring0/kernel-ai/deploy/siem/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ml-feed-watchdog
+
+# It reports and never repairs, so it needs no capabilities at all.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+# Remembers the previous sent= counter so a frozen one is detectable.
+StateDirectory=kernel-ai-ml-feed-watchdog
+StateDirectoryMode=0700

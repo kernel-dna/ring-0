@@ -1,0 +1,13 @@
+[Unit]
+Description=Kernel AI - run the ML syscall feed watchdog every 5 minutes
+
+[Timer]
+# The collector prints its counter every 30s, so by 5 minutes a genuine stall is
+# unambiguous rather than a scheduling artefact.
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=kernel-ai-ml-feed-watchdog.service
+
+[Install]
+WantedBy=timers.target

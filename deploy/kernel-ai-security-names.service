@@ -9,6 +9,12 @@
 #
 # The dev box keeps the sensor sockets in /run/kernel-ai; override there with
 #   Environment=KERNEL_SENSOR_SOCKET=/run/kernel-ai/sensor-security.sock
+#   Environment=KERNEL_SENSOR_LIFE_SOCKET=/run/kernel-ai/sensor-life.sock
+#
+# The life journal (Process Life Trace) is the exception: a line per process life
+# with its pid, start, process name, the base name of what it executed, its uid and
+# the classes of its peers (loopback, near, outside, unix, netlink); no arguments,
+# paths or addresses. kernel-ai's own apparatus folds into one count a unit.
 
 [Unit]
 Description=kernel-ai names-only security syscall stream for the public page
@@ -32,14 +38,19 @@ Environment=KERNEL_SENSOR_FSYNC=false
 # The public view by minute for playback on the page, kept 48 h (~70 MB a day on PROD).
 Environment=KERNEL_SENSOR_TAPE_DIR=/var/lib/kernel-ai-tape
 Environment=KERNEL_SENSOR_TAPE_KEEP_H=48
-StateDirectory=kernel-ai-tape
+# Process lives, a line each in <dir>/<day>/<UTC hour>.jsonl, kept as long as the tape.
+Environment=KERNEL_SENSOR_LIFE_SOCKET=/run/kernel-ai-sensor/sensor-life.sock
+Environment=KERNEL_SENSOR_LIVES_DIR=/var/lib/kernel-ai-lives
+StateDirectory=kernel-ai-tape kernel-ai-lives
 StateDirectoryMode=0755
 ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/sensor_broker.py
 Restart=always
 RestartSec=3
 Nice=10
 CPUQuota=5%
-MemoryMax=64M
+# PROD's broker settles at 59 MB RSS, Python objects ~7 MB of it, and Stage 8's 4096
+# windows add up to 6.5 MB more.
+MemoryMax=96M
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict

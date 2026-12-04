@@ -1,0 +1,40 @@
+[Unit]
+Description=kernel-ai unified eBPF kernel sensor
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=www-data
+RuntimeDirectory=kernel-ai-sensor
+RuntimeDirectoryMode=0775
+RuntimeDirectoryPreserve=yes
+# Two syscall classes on one set of tracepoints. --socket carries the latency
+# class for the visualisation and keeps the --min-duration floor;
+# --security-socket carries the security class at a zero floor, because execve
+# and setresuid finish in microseconds and must still reach the ML stages.
+# --syscall-sets-snapshot counts every call of every cgroup, for the seccomp
+# karyotype on Kernel DNA; about 80 ns a call.
+# --life-socket carries each process's birth and death (kernel.life/v1) to the
+# names broker's life journal.
+ExecStart=/opt/ring0/kernel-ai/bin/kernel-ai-sensor --socket /run/kernel-ai-sensor/sensor.sock --security-socket /run/kernel-ai-sensor/sensor-security.sock --life-socket /run/kernel-ai-sensor/sensor-life.sock --peer-distance-snapshot /run/kernel-ai-sensor/peer-distance.json --syscall-sets-snapshot /run/kernel-ai-sensor/syscall-sets.json --min-duration 100ms
+Restart=always
+RestartSec=3
+Nice=10
+CPUQuota=20%
+MemoryMax=192M
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/run/kernel-ai-sensor
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

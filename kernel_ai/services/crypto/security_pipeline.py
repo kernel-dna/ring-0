@@ -5,6 +5,11 @@ from __future__ import annotations
 from datetime import datetime
 from stat import S_ISUID as _S_ISUID
 
+from kernel_ai.services.audit_denials import get_audit_denials
+from kernel_ai.services.host_hardening import get_host_hardening
+from kernel_ai.services.kernel_hardening import confinement, get_kernel_hardening
+from kernel_ai.services.syscall_genome import public_unit
+
 
 def collect_security_realtime(security_prev, psutil_module, random_module, os_module):
     """
@@ -87,6 +92,27 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
 
     process_rows.sort(key=lambda p: (p["risk_score"], p["mem_percent"], p["threads"]), reverse=True)
     trust_graph = process_rows[:12]
+
+    # The unit the security stream names a process's calls by (/api/kernel-events), so the
+    # page can tie the stream to the processes listed here.
+    unit_by_pid = {}
+
+    def unit_of(pid):
+        if pid not in unit_by_pid:
+            unit = None
+            try:
+                with open(f"/proc/{pid}/cgroup", "r", encoding="utf-8", errors="ignore") as f:
+                    for ln in f:
+                        if ln.startswith("0::"):
+                            unit = public_unit(ln[3:].strip())
+                            break
+            except OSError:
+                pass
+            unit_by_pid[pid] = unit
+        return unit_by_pid[pid]
+
+    for row in trust_graph:
+        row["unit"] = unit_of(int(row.get("pid") or 0))
 
     request_candidates = ["open /etc/shadow", "connect tcp:443", "exec /usr/bin/sudo", "ptrace attach", "bpf program load", "write /usr/lib/systemd/*"]
     hook_candidates = ["security_file_open", "security_socket_connect", "security_bprm_check", "seccomp-bpf", "cgroup device policy", "audit hook"]
@@ -226,6 +252,8 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
         "pause", "nanosleep", "getitimer", "alarm", "setitimer", "getpid",
     ]
 
+    confined = {"processes": 0, "enforce": 0, "complain": 0, "kill": 0, "unconfined": 0, "other": 0, "unknown": 0, "no_new_privs": 0, "userns": 0}
+
     for row in process_rows[:180]:
         pid = int(row.get("pid") or 0)
         if pid <= 0:
@@ -233,6 +261,8 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
         cap_eff_hex = ""
         cap_prm_hex = ""
         seccomp_mode = "unknown"
+        no_new_privs = None
+        seccomp_filters = None
         try:
             with open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="ignore") as f:
                 for ln in f:
@@ -240,6 +270,11 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
                         cap_eff_hex = ln.split(":", 1)[1].strip()
                     elif ln.startswith("CapPrm:"):
                         cap_prm_hex = ln.split(":", 1)[1].strip()
+                    elif ln.startswith("NoNewPrivs:"):
+                        no_new_privs = ln.split(":", 1)[1].strip() == "1"
+                    elif ln.startswith("Seccomp_filters:"):
+                        raw = ln.split(":", 1)[1].strip()
+                        seccomp_filters = int(raw) if raw.isdigit() else None
                     elif ln.startswith("Seccomp:"):
                         seccomp_raw = ln.split(":", 1)[1].strip()
                         if seccomp_raw == "0":
@@ -252,6 +287,15 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
                             seccomp_mode = "unknown"
         except OSError:
             pass
+
+        conf = confinement(pid)
+        conf["no_new_privs"] = no_new_privs
+        conf["seccomp_filters"] = seccomp_filters
+        row.update(conf)
+        confined["processes"] += 1
+        confined[conf["apparmor"] or "unknown"] = confined.get(conf["apparmor"] or "unknown", 0) + 1
+        confined["no_new_privs"] += 1 if no_new_privs else 0
+        confined["userns"] += 1 if conf["userns"] else 0
 
         seccomp_counts[seccomp_mode] = seccomp_counts.get(seccomp_mode, 0) + 1
         if seccomp_mode in {"filter", "strict"}:
@@ -294,11 +338,14 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
             {
                 "pid": pid,
                 "name": row.get("name", "unknown"),
+                "unit": unit_of(pid),
                 "user": row.get("user", ""),
                 "capabilities": all_caps[:15],
                 "dangerous_caps": matched,
                 "cap_eff_hex": cap_eff_hex,
+                "cap_prm_hex": cap_prm_hex or "0",
                 "has_keys": len(all_caps) > 0,
+                **conf,
             }
         )
         if not matched:
@@ -308,12 +355,14 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
             {
                 "pid": pid,
                 "name": row.get("name", "unknown"),
+                "unit": unit_of(pid),
                 "user": row.get("user", ""),
                 "seccomp": seccomp_mode,
                 "cap_eff": cap_eff_hex,
                 "cap_prm": cap_prm_hex or "0",
                 "dangerous": matched[:4],
                 "risk_score": int(risk),
+                **conf,
             }
         )
 
@@ -348,13 +397,21 @@ def collect_security_realtime(security_prev, psutil_module, random_module, os_mo
         "pipeline": {"stages": ["request event", "LSM/seccomp hook", "policy verdict"], "lanes": lanes},
         "trust_graph": trust_graph,
         "attack_surface": attack_surface,
-        "security_tools": {"lsm_status": lsm_status, "capabilities_drift": capabilities_drift, "seccomp_coverage": seccomp_coverage},
+        "security_tools": {
+            "lsm_status": lsm_status,
+            "capabilities_drift": capabilities_drift,
+            "seccomp_coverage": seccomp_coverage,
+            "audit_denials": get_audit_denials(),
+            "kernel_hardening": get_kernel_hardening(),
+            "host_hardening": get_host_hardening(),
+        },
         "security_core": {
             "lsm_engines": lsm_engines,
             "seccomp_processes": seccomp_processes[:12],
             "capabilities_processes": capabilities_processes[:12],
             "stacking_enabled": stacking_enabled,
             "active_lsms": active_lsms,
+            "confinement": confined,
         },
         "meta": {
             "decisions_per_sec": decisions_per_sec,

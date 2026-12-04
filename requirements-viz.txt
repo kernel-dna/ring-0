@@ -1,0 +1,7 @@
+# Visualization-only. No sklearn / mlflow / Postgres.
+# Used by install/install.sh on foreign Linux hosts.
+Flask==3.1.2
+prometheus-client==0.21.1
+psutil==7.0.0
+python-dotenv==1.0.0
+gunicorn==21.2.0
