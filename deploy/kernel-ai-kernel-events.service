@@ -1,0 +1,33 @@
+[Unit]
+Description=kernel-ai bounded eBPF events for Kernel Event Inspector
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=www-data
+Environment=KERNEL_EVENTS_OUT=/run/kernel-ai/kernel-events.json
+Environment=KERNEL_EVENTS_MAX=800
+Environment=KERNEL_EVENTS_MAX_EPS=300
+Environment=KERNEL_EVENTS_MIN_DURATION_US=100000
+RuntimeDirectory=kernel-ai
+RuntimeDirectoryMode=0775
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/kernel_events_collector.py
+Restart=always
+RestartSec=3
+Nice=10
+CPUQuota=20%
+MemoryMax=192M
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/run/kernel-ai
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

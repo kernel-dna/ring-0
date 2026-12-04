@@ -1,0 +1,143 @@
+prometheus.remote_write "metrics_service" {
+	endpoint {
+		url = "https://prometheus-prod-65-prod-eu-west-2.grafana.net/api/prom/push"
+
+		basic_auth {
+			username = "3076424"
+			password = sys.env("GCLOUD_RW_API_KEY")
+		}
+	}
+}
+
+loki.write "grafana_cloud_loki" {
+	endpoint {
+		url = "https://logs-prod-012.grafana.net/loki/api/v1/push"
+
+		basic_auth {
+			username = "1533887"
+			password = sys.env("GCLOUD_RW_API_KEY")
+		}
+	}
+}
+
+// Keep the existing Nginx integration and its historical labels.
+local.file_match "logs_integrations_nginx" {
+	path_targets = [{
+		__address__ = "localhost",
+		__path__    = "/var/log/nginx/json_access.log",
+		host        = "ring-0.sh",
+		instance    = "ip-172-31-25-131",
+		job         = "integrations/nginx",
+	}]
+}
+
+loki.source.file "logs_integrations_nginx" {
+	targets    = local.file_match.logs_integrations_nginx.targets
+	forward_to = [loki.write.grafana_cloud_loki.receiver]
+}
+
+discovery.relabel "metrics_integrations_nginx" {
+	targets = [{
+		__address__ = "localhost:9113",
+	}]
+
+	rule {
+		target_label = "instance"
+		replacement  = "ip-172-31-25-131"
+	}
+}
+
+prometheus.scrape "metrics_integrations_nginx" {
+	targets         = discovery.relabel.metrics_integrations_nginx.output
+	forward_to      = [prometheus.remote_write.metrics_service.receiver]
+	job_name        = "integrations/nginx"
+	scrape_interval = "30s"
+	scrape_timeout  = "10s"
+}
+
+// Alloy embeds node_exporter collectors, avoiding another resident daemon.
+prometheus.exporter.unix "kernel_ai_host" {
+	set_collectors = [
+		"cpu",
+		"diskstats",
+		"filefd",
+		"filesystem",
+		"loadavg",
+		"meminfo",
+		"netdev",
+		"netstat",
+		"pressure",
+		"processes",
+		"sockstat",
+		"softnet",
+		"stat",
+		"systemd",
+		"textfile",
+		"time",
+		"uname",
+		"vmstat",
+	]
+
+	systemd {
+		enable_restarts = true
+		start_time      = true
+		task_metrics    = true
+		unit_include    = "^(kernel-ai.*|nginx|filebeat|ElasticEndpoint|alloy)\\.service$"
+	}
+
+	textfile {
+		directory = "/var/lib/kernel-ai/node-exporter-textfile"
+	}
+}
+
+discovery.relabel "metrics_kernel_ai_host" {
+	targets = prometheus.exporter.unix.kernel_ai_host.targets
+
+	rule {
+		target_label = "instance"
+		replacement  = "ip-172-31-25-131"
+	}
+
+	rule {
+		target_label = "environment"
+		replacement  = "production"
+	}
+}
+
+prometheus.scrape "metrics_kernel_ai_host" {
+	targets         = discovery.relabel.metrics_kernel_ai_host.output
+	forward_to      = [prometheus.remote_write.metrics_service.receiver]
+	job_name        = "integrations/kernel-ai-host"
+	scrape_interval = "30s"
+	scrape_timeout  = "10s"
+}
+
+discovery.relabel "metrics_kernel_ai_app" {
+	targets = [{
+		__address__      = "127.0.0.1:8000",
+		__metrics_path__ = "/metrics",
+	}]
+
+	rule {
+		target_label = "instance"
+		replacement  = "ip-172-31-25-131"
+	}
+
+	rule {
+		target_label = "environment"
+		replacement  = "production"
+	}
+
+	rule {
+		target_label = "service"
+		replacement  = "kernel-ai"
+	}
+}
+
+prometheus.scrape "metrics_kernel_ai_app" {
+	targets         = discovery.relabel.metrics_kernel_ai_app.output
+	forward_to      = [prometheus.remote_write.metrics_service.receiver]
+	job_name        = "integrations/kernel-ai-app"
+	scrape_interval = "30s"
+	scrape_timeout  = "10s"
+}

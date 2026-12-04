@@ -1,7 +1,30 @@
 // Device Control Surface Visualization
-// Version: 25
+// Version: 28 — bus → device plug → driver socket → class → /dev, real driver-model counters;
+// a clicked device opens in depth (its path through the kernel) and why its driver won.
 
-debugLog('🧲 devices-belt.js v25: Script loading...');
+debugLog('🧲 devices-belt.js v28: Script loading...');
+
+const BINDING_Y = {
+    strip: 3.16, frameTop: 2.82, dev: 2.4, devTop: 2.64, devBottom: 2.16, userLine: 2.02,
+    tabTop: 1.86, tab: 1.68, top: 1.5, edge: 0.5, bottom: -0.5,
+    pinBreakTop: -0.68, irq: -0.83, pinBreakBottom: -0.98, rail: -1.15, bus: -1.38, ground: -1.7, frameBottom: -1.92
+};
+const BINDING_LIFT = 0.22;
+const TOOTH_HEIGHTS = [0.08, 0.13, 0.18];
+const OPEN_RECESS = 0.24;
+// World units at z≈0.15 per half screen height (camera z 13.2, fov 45).
+const VIEW_HALF_HEIGHT = 5.4;
+const LABEL_COLUMN = 1.25;
+const VIRTUAL_WIDTH = 2.3;
+const MAX_PITCH = 1.05;
+const FOCUS_PIECE = 1.7;
+const LABEL_WORLD_PER_PX = 0.33 * 1.72 / 96;
+const CLASS_COLOR = { block: 0xb8c7da, net: 0x7fd8ff, input: 0xc9a6ff, tty: 0xbfc8d8, drm: 0xbfc8d8, sound: 0xbfc8d8 };
+const CLASS_CATEGORY = { block: 'block', net: 'net', input: 'input', tty: 'char', drm: 'gpu', sound: 'char' };
+const CANDIDATE_COLOR = { bound: 0xb8c7da, loaded: 0x8a9a8a, blacklisted: 0xd0a060, 'not loaded': 0x6b7076 };
+const STATUS_TEXT = { refused: 'LOADED, NOT BOUND', blacklisted: 'BLACKLISTED', 'not loaded': 'NOT LOADED', 'no driver': 'NO DRIVER' };
+const CLASS_OPS = { block: 'blk_mq_ops', net: 'net_device_ops', drm: 'drm_driver', input: 'evdev handler', tty: 'tty_operations', sound: 'snd_pcm_ops' };
+const CLASS_NODE = { block: '/dev/', drm: '/dev/dri/', input: '/dev/input/', tty: '/dev/', sound: '/dev/snd/' };
 
 class DevicesBeltVisualization {
     constructor() {
@@ -11,13 +34,11 @@ class DevicesBeltVisualization {
         this.container = null;
         this.isActive = false;
         this.animationId = null;
-        this.lastFrameTime = null;
         this.exitButton = null;
         this.overlayNodes = [];
         this.resizeHandler = null;
         this.telemetryInterval = null;
         this.telemetryErrorNode = null;
-        this.deviceHudNode = null;
         this.deviceDetailNode = null;
         this.raycaster = null;
         this.mouse = null;
@@ -27,13 +48,23 @@ class DevicesBeltVisualization {
         this.selectedDeviceKey = null;
         this.deviceLookup = {};
 
-        this.centralCore = null;
         this.ringGuides = [];
         this.subsystemNodes = [];
         this.deviceNodes = [];
-        this.links = [];
-        this.pulses = [];
-        this.gridCells = [];
+        this.bindingNodes = [];
+        this.bindingPickNodes = [];
+        this.bindingIrqLabels = {};
+        this.bindingSignature = null;
+        this.bindingColumns = [];
+        this.bindingLayout = null;
+        this.bindingMeta = null;
+        this.bindingDevices = [];
+        this.lastBinding = null;
+        this.lastDevices = [];
+        this.hoverTarget = null;
+        this.focusKey = null;
+        this.focusDetail = null;
+        this.focusButton = null;
 
         this.subsystemOrder = ['block', 'net', 'char', 'input', 'usb'];
         this.busOrder = ['pcie', 'usb', 'virtual', 'net'];
@@ -120,7 +151,9 @@ class DevicesBeltVisualization {
         window.addEventListener('resize', this.resizeHandler);
 
         this.keyHandler = (event) => {
-            if (event.key === 'Escape') this.closeDrill();
+            if (event.key !== 'Escape') return;
+            if (this.drillScrim && this.drillScrim.style.display === 'block') this.closeDrill();
+            else if (this.focusKey) this.exitFocus();
         };
         window.addEventListener('keydown', this.keyHandler);
 
@@ -148,51 +181,39 @@ class DevicesBeltVisualization {
             this.ringGuides.push(line);
         }
 
-        const membraneGeo = new THREE.PlaneGeometry(14.2, 7.4);
-        const membraneMat = new THREE.MeshBasicMaterial({
-            color: 0x041014,
-            transparent: true,
-            opacity: 0.16,
-            depthWrite: false
+        this.createCoreLabel();
+    }
+
+    createCoreLabel() {
+        if (this.coreLabel) {
+            this.disposeObjects([this.coreLabel]);
+            this.ringGuides = this.ringGuides.filter((obj) => obj !== this.coreLabel);
+        }
+        this.coreLabel = this.createLabelSprite('LINUX DEVICE CONTROL SURFACE', '#bff9ff', 560, 15, 3.45, 0.42, 0.42);
+        this.coreLabel.position.set(-3.75, 3.72, 0.002);
+        this.scene.add(this.coreLabel);
+        this.ringGuides.push(this.coreLabel);
+    }
+
+    snapSprites() {
+        if (!this.camera || !this.renderer) return;
+        this.camera.updateMatrixWorld();
+        const W = this.renderer.domElement.width;
+        const H = this.renderer.domElement.height;
+        const v = new THREE.Vector3();
+        this.scene.children.forEach((obj) => {
+            const texel = obj.isSprite ? obj.userData.texel : null;
+            if (!texel) return;
+            if (!texel.anchor) texel.anchor = obj.position.clone();
+            obj.position.copy(texel.anchor);
+            const ppu = this.pixelsPerUnit(-v.copy(obj.position).applyMatrix4(this.camera.matrixWorldInverse).z);
+            obj.scale.set(texel.w / ppu, texel.h / ppu, 1);
+            v.copy(obj.position).project(this.camera);
+            const left = (v.x + 1) / 2 * W - texel.w / 2;
+            const top = (1 - v.y) / 2 * H - texel.h / 2;
+            obj.position.x += (Math.round(left) - left) / ppu;
+            obj.position.y -= (Math.round(top) - top) / ppu;
         });
-        this.centralCore = new THREE.Mesh(membraneGeo, membraneMat);
-        this.centralCore.position.set(0, -0.1, -0.22);
-        this.scene.add(this.centralCore);
-        const membraneEdge = new THREE.LineSegments(
-            new THREE.EdgesGeometry(membraneGeo),
-            new THREE.LineBasicMaterial({ color: 0x54d8e8, transparent: true, opacity: 0.28 })
-        );
-        membraneEdge.position.copy(this.centralCore.position);
-        this.scene.add(membraneEdge);
-        this.ringGuides.push(membraneEdge);
-
-        const sectionLines = [
-            { y: 2.46, opacity: 0.28 },
-            { y: 0.64, opacity: 0.18 },
-            { y: -1.72, opacity: 0.28 },
-            { y: -3.42, opacity: 0.22 }
-        ];
-        sectionLines.forEach((item) => {
-            const line = new THREE.Line(
-                new THREE.BufferGeometry().setFromPoints([
-                    new THREE.Vector3(-7.6, item.y, -0.02),
-                    new THREE.Vector3(7.6, item.y, -0.02)
-                ]),
-                new THREE.LineBasicMaterial({ color: 0x54d8e8, transparent: true, opacity: item.opacity })
-            );
-            this.scene.add(line);
-            this.ringGuides.push(line);
-        });
-
-        const coreLabel = this.createLabelSprite('LINUX DEVICE CONTROL SURFACE', '#bff9ff', 560, 15, 3.45, 0.42, 0.42);
-        coreLabel.position.set(-3.75, 3.72, 0.002);
-        this.scene.add(coreLabel);
-        this.ringGuides.push(coreLabel);
-
-        const lowerLabel = this.createLabelSprite('DEVICE BLOCK LAYER', '#9ff7ff', 380, 14, 2.35, 0.42, 0.35);
-        lowerLabel.position.set(-5.95, -3.82, 0.002);
-        this.scene.add(lowerLabel);
-        this.ringGuides.push(lowerLabel);
     }
 
     createOverlayUI() {
@@ -206,6 +227,7 @@ class DevicesBeltVisualization {
             font-family: 'Share Tech Mono', monospace;
             font-size: 24px;
             letter-spacing: 1px;
+            white-space: nowrap;
             z-index: 1001;
         `;
         title.textContent = 'DEVICE CONTROL SURFACE (in development)';
@@ -223,14 +245,14 @@ class DevicesBeltVisualization {
             font-size: 11px;
             z-index: 1001;
         `;
-        subtitle.textContent = 'devices below -> linux kernel interaction matrix -> live system information above';
+        subtitle.textContent = 'hardware bus below -> device plug -> driver socket -> class -> /dev above';
         this.container.appendChild(subtitle);
         this.overlayNodes.push(subtitle);
 
-        const layerHint = document.createElement('div');
-        layerHint.style.cssText = `
+        const legend = document.createElement('div');
+        legend.style.cssText = `
             position: absolute;
-            top: 108px;
+            bottom: 30px;
             right: 24px;
             color: #c8ccd4;
             font-family: 'Share Tech Mono', monospace;
@@ -240,41 +262,19 @@ class DevicesBeltVisualization {
             border: 1px solid rgba(160, 170, 190, 0.25);
             border-radius: 6px;
             padding: 10px 12px;
-            min-width: 290px;
+            max-width: 330px;
             line-height: 1.45;
+            pointer-events: none;
         `;
-        window.setSafeHtml(layerHint, `
-            <div style="color:#54d8e8; margin-bottom:6px;">SURFACE LAYERS</div>
-            bottom: live devices from /sys and /dev<br>
-            middle: Linux kernel parts touching hardware<br>
-            top: current IRQ, DMA, driver and bus telemetry
+        window.setSafeHtml(legend, `
+            <div style="color:#54d8e8; margin-bottom:6px;">HOW TO READ</div>
+            teeth: ID fields the device reports (modalias)<br>
+            socket: the driver's alias line; notch = pinned ID, wide recess = wildcard<br>
+            dashed: other drivers whose alias also fits (grey loaded, amber blacklisted)<br>
+            pins: BARs (grey) and IRQ lines (cyan)
         `);
-        this.container.appendChild(layerHint);
-        this.overlayNodes.push(layerHint);
-
-        const hud = document.createElement('div');
-        hud.style.cssText = `
-            position: absolute;
-            top: 230px;
-            right: 24px;
-            color: #aeb8c6;
-            font-family: 'Share Tech Mono', monospace;
-            font-size: 10px;
-            z-index: 1001;
-            background: rgba(6, 11, 17, 0.74);
-            border: 1px solid rgba(150, 170, 200, 0.24);
-            border-radius: 6px;
-            padding: 10px 12px;
-            width: 318px;
-            line-height: 1.52;
-        `;
-        window.setSafeHtml(hud, `
-            <div style="color:#dbe7f4; margin-bottom:6px;">SYSTEM ECHO RESULT</div>
-            waiting for /api/devices-realtime
-        `);
-        this.container.appendChild(hud);
-        this.overlayNodes.push(hud);
-        this.deviceHudNode = hud;
+        this.container.appendChild(legend);
+        this.overlayNodes.push(legend);
 
         const detail = document.createElement('div');
         detail.style.cssText = `
@@ -294,10 +294,7 @@ class DevicesBeltVisualization {
             line-height: 1.5;
             pointer-events: none;
         `;
-        window.setSafeHtml(detail, `
-            <div style="color:#54d8e8; margin-bottom:6px;">DEVICE SIGNATURE</div>
-            hover a device block to inspect sysfs, driver and IRQ/DMA path
-        `);
+        window.setSafeHtml(detail, this.formatDeviceDetail(null));
         this.container.appendChild(detail);
         this.overlayNodes.push(detail);
         this.deviceDetailNode = detail;
@@ -307,8 +304,8 @@ class DevicesBeltVisualization {
         const err = document.createElement('div');
         err.style.cssText = `
             position: absolute;
-            bottom: 18px;
-            right: 20px;
+            bottom: 8px;
+            right: 24px;
             color: #a9aeb5;
             font-family: 'Share Tech Mono', monospace;
             font-size: 10px;
@@ -361,48 +358,74 @@ class DevicesBeltVisualization {
         };
         this.container.appendChild(btn);
         this.exitButton = btn;
+
+        if (this.focusButton && this.focusButton.parentNode) {
+            this.focusButton.parentNode.removeChild(this.focusButton);
+        }
+        const back = document.createElement('button');
+        back.textContent = '\u2190 ALL DEVICES (Esc)';
+        back.style.cssText = btn.style.cssText;
+        back.style.right = 'auto';
+        back.style.left = '20px';
+        back.style.display = this.focusKey ? 'block' : 'none';
+        back.onmouseenter = () => { back.style.background = 'rgba(20, 26, 36, 0.95)'; back.style.color = '#fff'; };
+        back.onmouseleave = () => { back.style.background = 'rgba(12, 18, 28, 0.9)'; back.style.color = '#c8ccd4'; };
+        back.onclick = () => this.exitFocus();
+        this.container.appendChild(back);
+        this.overlayNodes.push(back);
+        this.focusButton = back;
     }
 
-    createLabelSprite(text, color = '#c8ccd4', width = 220, fontSize = 28, scaleX = 1.8, scaleY = 0.52, letterSpacing = 0.3) {
+    // Device pixels per world unit for a sprite `depth` units in front of the camera.
+    pixelsPerUnit(depth = 13.05) {
+        const height = this.renderer ? this.renderer.domElement.height : window.innerHeight;
+        const fov = this.camera ? this.camera.fov : 45;
+        return height / (2 * Math.tan((fov / 2) * Math.PI / 180) * depth);
+    }
+
+    // The texture is drawn at the size it lands on screen (one texel per device pixel,
+    // no mipmaps, no glow); snapSprites() then puts each texel on a pixel.
+    createLabelSprite(text, color = '#c8ccd4', width = 220, fontSize = 28, scaleX = 1.8, scaleY = 0.52, letterSpacing = 0.3, align = 'center') {
+        const sceneTextScale = 1.72;
+        const ppu = this.pixelsPerUnit();
         const canvas = document.createElement('canvas');
-        const textureScale = 3;
-        const logicalWidth = width;
-        const logicalHeight = 96;
-        canvas.width = logicalWidth * textureScale;
-        canvas.height = logicalHeight * textureScale;
-        canvas.style.width = `${logicalWidth}px`;
-        canvas.style.height = `${logicalHeight}px`;
+        canvas.width = Math.max(2, Math.round(scaleX * sceneTextScale * ppu));
+        canvas.height = Math.max(2, Math.round(scaleY * sceneTextScale * ppu));
+        const sx = canvas.width / width;
+        const sy = canvas.height / 96;
+        const stretch = Math.abs(sx / sy - 1) < 0.03 ? 1 : sx / sy;
         const ctx = canvas.getContext('2d');
-        ctx.scale(textureScale, textureScale);
-        ctx.clearRect(0, 0, logicalWidth, logicalHeight);
-        ctx.font = `700 ${fontSize}px "Share Tech Mono", monospace`;
+        ctx.setTransform(stretch, 0, 0, 1, 0, 0);
+        const px = fontSize * sy;
+        ctx.font = `700 ${px.toFixed(2)}px "Share Tech Mono", monospace`;
         ctx.fillStyle = color;
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
-        ctx.lineWidth = Math.max(2, Math.floor(fontSize * 0.18));
-        ctx.shadowColor = 'rgba(84, 216, 232, 0.42)';
-        ctx.shadowBlur = Math.max(3, Math.floor(fontSize * 0.35));
+        ctx.lineWidth = Math.max(1, px * 0.16);
+        ctx.lineJoin = 'round';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
+        const spacing = letterSpacing * sy;
+        const span = canvas.width / stretch;
         const lines = String(text || '').toUpperCase().split('\n');
-        const lineHeight = fontSize * 1.25;
-        const startY = logicalHeight / 2 - ((lines.length - 1) * lineHeight) / 2;
+        const lineHeight = px * 1.25;
+        const startY = canvas.height / 2 - ((lines.length - 1) * lineHeight) / 2;
         lines.forEach((line, lineIdx) => {
             const chars = Array.from(line);
-            let totalWidth = 0;
+            const widths = chars.map((ch) => ctx.measureText(ch).width);
+            const total = widths.reduce((acc, w) => acc + w, 0) + spacing * Math.max(0, chars.length - 1);
+            let x = align === 'left' ? Math.round(4 * sx / stretch) : Math.round((span - total) / 2);
+            const y = Math.round(startY + lineIdx * lineHeight);
             chars.forEach((ch, idx) => {
-                totalWidth += ctx.measureText(ch).width;
-                if (idx < chars.length - 1) totalWidth += letterSpacing;
-            });
-            let x = (logicalWidth - totalWidth) / 2;
-            const y = startY + lineIdx * lineHeight;
-            chars.forEach((ch) => {
                 ctx.strokeText(ch, x, y);
                 ctx.fillText(ch, x, y);
-                x += ctx.measureText(ch).width + letterSpacing;
+                x += widths[idx] + spacing;
             });
         });
 
         const texture = new THREE.CanvasTexture(canvas);
+        texture.generateMipmaps = false;
+        texture.minFilter = THREE.LinearFilter;
+        texture.magFilter = THREE.LinearFilter;
         texture.needsUpdate = true;
         const material = new THREE.SpriteMaterial({
             map: texture,
@@ -411,8 +434,8 @@ class DevicesBeltVisualization {
             depthTest: false
         });
         const sprite = new THREE.Sprite(material);
-        const sceneTextScale = 1.72;
-        sprite.scale.set(scaleX * sceneTextScale, scaleY * sceneTextScale, 1);
+        sprite.userData.texel = { w: canvas.width, h: canvas.height };
+        sprite.scale.set(canvas.width / ppu, canvas.height / ppu, 1);
         return sprite;
     }
 
@@ -507,86 +530,16 @@ class DevicesBeltVisualization {
         return line;
     }
 
-    createTinyGrid(origin, cols, rows, cellSize, gap, color, activeCount, target = this.deviceNodes, options = {}) {
-        const total = cols * rows;
-        const occupied = Math.max(0, Math.min(total, Number(activeCount) || 0));
-        const hotCount = Math.max(0, Math.min(occupied, Number(options.hotCount) || 0));
-        for (let i = 0; i < total; i += 1) {
-            const col = i % cols;
-            const row = Math.floor(i / cols);
-            const isOccupied = i < occupied;
-            const isHot = isOccupied && i < hotCount;
-            // Empty cells stay almost hollow; occupied read as lit slots; hot = live activity.
-            const baseFill = isOccupied ? (isHot ? 0.52 : 0.30) : 0.018;
-            const baseEdge = isOccupied ? (isHot ? 0.95 : 0.68) : 0.11;
-            const node = this.createBoxNode(
-                '',
-                new THREE.Vector3(origin.x + col * (cellSize + gap), origin.y - row * (cellSize + gap), origin.z),
-                new THREE.Vector3(cellSize, cellSize, 0.035),
-                color,
-                {
-                    target,
-                    fillColor: isOccupied ? (isHot ? 0x123a48 : 0x0a222c) : 0x05080c,
-                    fillOpacity: baseFill,
-                    opacity: baseEdge,
-                    scaleX: 0.05,
-                    scaleY: 0.05
-                }
-            );
-            const cellMeta = {
-                occupied: isOccupied,
-                hot: isHot,
-                baseFill,
-                baseEdge,
-                phase: Math.random() * Math.PI * 2,
-                speed: isHot ? 2.4 + Math.random() * 1.6 : 1.1 + Math.random() * 0.8
-            };
-            node.fill.userData.gridCell = cellMeta;
-            node.edge.userData.gridCell = cellMeta;
-            if (isOccupied) {
-                this.gridCells.push({ fill: node.fill, edge: node.edge });
-            }
-        }
-    }
-
-    updateGridFlicker(nowMs) {
-        if (!this.gridCells.length) return;
-        const t = nowMs * 0.001;
-        this.gridCells.forEach(({ fill, edge }) => {
-            const g = fill.userData.gridCell;
-            if (!g || !g.occupied) return;
-            const wave = 0.5 + 0.5 * Math.sin(t * g.speed + g.phase);
-            const fillAmp = g.hot ? 0.20 : 0.07;
-            const edgeAmp = g.hot ? 0.10 : 0.04;
-            fill.material.opacity = Math.min(0.85, g.baseFill + wave * fillAmp);
-            edge.material.opacity = Math.min(1, g.baseEdge + wave * edgeAmp);
-            fill.material.needsUpdate = true;
-            edge.material.needsUpdate = true;
-        });
-    }
-
-    lifecycleValue(stage, device, bus, category) {
-        const load = Number(device.load_norm || 0);
-        const irq = Number(device.irq_per_sec || 0);
-        const throughput = Number(device.throughput_mb_s || 0);
-        const majorMinor = device.major != null && device.minor != null ? `${device.major}:${device.minor}` : 'hotplug';
-        const driver = String(device.driver || 'driver-core').slice(0, 12);
-        const name = String(device.name || 'dev').slice(0, 12);
-        const interaction = String(device.user_interaction || 'syscall/ioctl').slice(0, 18);
-        const values = {
-            detect: `${bus.toUpperCase()} ${name}`,
-            init: `${category.toUpperCase()} probe`,
-            bind: driver,
-            irq: irq > 0 ? `${irq.toFixed(1)}/s` : 'quiet',
-            dma: throughput > 0 ? `${throughput.toFixed(2)} MB/s` : `${Math.round(load * 100)}% path`,
-            devnode: majorMinor,
-            process: interaction
-        };
-        return values[stage] || name;
-    }
-
     clearDynamicObjects() {
-        [...this.subsystemNodes, ...this.deviceNodes, ...this.links, ...this.pulses].forEach((obj) => {
+        this.disposeObjects([...this.subsystemNodes, ...this.deviceNodes]);
+        this.subsystemNodes = [];
+        this.deviceNodes = [];
+        this.interactiveDeviceNodes = [];
+        this.deviceLookup = {};
+    }
+
+    disposeObjects(objects) {
+        objects.forEach((obj) => {
             this.scene.remove(obj);
             if (obj.geometry) obj.geometry.dispose();
             if (obj.material) {
@@ -597,13 +550,6 @@ class DevicesBeltVisualization {
                 }
             }
         });
-        this.subsystemNodes = [];
-        this.deviceNodes = [];
-        this.links = [];
-        this.pulses = [];
-        this.gridCells = [];
-        this.interactiveDeviceNodes = [];
-        this.deviceLookup = {};
     }
 
     normalizeCategory(category) {
@@ -615,7 +561,7 @@ class DevicesBeltVisualization {
 
     normalizeBus(bus, category) {
         const b = String(bus || '').toLowerCase();
-        if (this.busOrder.includes(b)) return b;
+        if (this.busOrder.includes(b) || this.bindingDevices.some((d) => d.bus === b)) return b;
         const c = this.normalizeCategory(category);
         if (c === 'net') return 'net';
         if (c === 'usb') return 'usb';
@@ -641,8 +587,10 @@ class DevicesBeltVisualization {
         if (!device) {
             return `
                 <div style="color:#54d8e8; margin-bottom:6px;">DEVICE SIGNATURE</div>
-                hover a device block to inspect sysfs, driver and IRQ/DMA path<br>
-                <span style="color:#7fd8ff">click</span> a device to open the full inspector
+                hover a plug, a socket or a /dev node<br>
+                ${this.focusKey
+        ? '<span style="color:#7fd8ff">click</span> the /dev node for its live load · <span style="color:#7fd8ff">Esc</span> back to all devices'
+        : '<span style="color:#7fd8ff">click</span> a device to follow it through the kernel'}
             `;
         }
         const category = this.normalizeCategory(device.category);
@@ -827,28 +775,6 @@ class DevicesBeltVisualization {
         this.drillLinkHref = null;
     }
 
-    linkLine(from, to, color, opacity, deviceRef, loadNorm) {
-        const curve = new THREE.CubicBezierCurve3(
-            from.clone(),
-            from.clone().lerp(to, 0.34).add(new THREE.Vector3(0, 0.45, 0)),
-            from.clone().lerp(to, 0.66).add(new THREE.Vector3(0, -0.28, 0)),
-            to.clone()
-        );
-        const pts = curve.getPoints(32);
-        const geo = new THREE.BufferGeometry().setFromPoints(pts);
-        const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
-        const line = new THREE.Line(geo, mat);
-        line.userData = {
-            curve,
-            device: deviceRef || null,
-            load_norm: loadNorm || 0,
-            pulseCooldown: 0
-        };
-        this.scene.add(line);
-        this.links.push(line);
-        return line;
-    }
-
     setPointerFromEvent(event) {
         if (!this.renderer || !this.mouse) return false;
         const rect = this.renderer.domElement.getBoundingClientRect();
@@ -866,18 +792,25 @@ class DevicesBeltVisualization {
     }
 
     onPointerMove(event) {
-        const device = this.pickDevice(event);
-        if (device) {
-            this.updateDeviceDetail(device);
+        const binding = this.pickBinding(event);
+        if (binding) {
+            this.hoverTarget = { binding };
+            window.setSafeHtml(this.deviceDetailNode, this.formatBindingDetail(binding));
             this.renderer.domElement.style.cursor = 'crosshair';
-        } else {
-            const selected = this.selectedDeviceKey ? this.deviceLookup[this.selectedDeviceKey] : null;
-            this.updateDeviceDetail(selected || null);
-            this.renderer.domElement.style.cursor = 'default';
+            return;
         }
+        const device = this.pickDevice(event);
+        this.hoverTarget = device ? { key: this.deviceKey(device) } : null;
+        this.renderer.domElement.style.cursor = device ? 'crosshair' : 'default';
+        this.updateDeviceDetail(device || (this.selectedDeviceKey ? this.deviceLookup[this.selectedDeviceKey] : null) || null);
     }
 
     onPointerClick(event) {
+        const binding = this.pickBinding(event);
+        if (binding) {
+            if (!this.focusKey) this.enterFocus(binding);
+            return;
+        }
         const device = this.pickDevice(event);
         if (!device) return;
         this.selectedDeviceKey = this.deviceKey(device);
@@ -885,332 +818,1011 @@ class DevicesBeltVisualization {
         this.openDrill(device);
     }
 
+    refreshDetail() {
+        const hover = this.hoverTarget;
+        if (hover?.binding) {
+            const fresh = this.bindingDevices.find((d) => d.bus === hover.binding.bus && d.id === hover.binding.id);
+            if (fresh) {
+                hover.binding = fresh;
+                window.setSafeHtml(this.deviceDetailNode, this.formatBindingDetail(fresh));
+                return;
+            }
+        }
+        const key = hover?.key || this.selectedDeviceKey;
+        this.updateDeviceDetail(key ? this.deviceLookup[key] || null : null);
+    }
+
+    liveKey(device) {
+        return `${this.normalizeCategory(device.category)}::${device.name}`;
+    }
+
+    classKey(cls) {
+        return `${this.normalizeCategory(CLASS_CATEGORY[cls.class] || cls.class)}::${cls.name}`;
+    }
+
+    isVirtualDevice(device) {
+        if (device.bus === 'virtual') return true;
+        return this.normalizeCategory(device.category) === 'net' && (!device.driver || device.driver === 'n/a');
+    }
+
     buildDeviceScene(devices) {
         this.clearDynamicObjects();
+        const layout = this.bindingLayout || this.computeBindingLayout(0);
         const list = Array.isArray(devices) ? devices : [];
-        const hotDevices = list.slice().sort((a, b) => {
-            const aScore = Number(a.load_norm || 0) + Number(a.irq_per_sec || 0) * 0.01 + Number(a.throughput_mb_s || 0) * 0.05;
-            const bScore = Number(b.load_norm || 0) + Number(b.irq_per_sec || 0) * 0.01 + Number(b.throughput_mb_s || 0) * 0.05;
-            return bScore - aScore;
-        }).slice(0, 18);
+        const used = new Set();
+        this.bindingColumns.forEach((col) => this.drawDevNode(col, list, used));
+        if (this.focusKey && this.bindingColumns.length) {
+            const col = this.bindingColumns[0];
+            const fresh = this.bindingDevices.find((d) => d.bus === col.device.bus && d.id === col.device.id) || col.device;
+            this.drawFocusPath(fresh, this.focusZones(layout));
+            this.drawCounterStrip(layout);
+            this.refreshDetail();
+            return;
+        }
+        const disks = [...used].filter((key) => key.startsWith('block::'))
+            .map((key) => new RegExp(`^${key.slice(7).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}p?\\d+$`));
+        const rest = list.filter((d) => {
+            if (used.has(this.liveKey(d))) return false;
+            return !(this.normalizeCategory(d.category) === 'block' && disks.some((re) => re.test(String(d.name || ''))));
+        });
+        this.drawVirtualGroup(rest, layout);
+        this.drawCounterStrip(layout);
+        this.refreshDetail();
+    }
 
-        const totalIrq = list.reduce((acc, d) => acc + Number(d.irq_per_sec || 0), 0);
-        const totalDma = list.reduce((acc, d) => acc + Number(d.throughput_mb_s || 0), 0);
-        const activeDrivers = new Set(list.map((d) => String(d.driver || '').trim()).filter((d) => d && d !== 'n/a')).size;
-        const busCounts = this.busOrder.reduce((acc, bus) => {
-            acc[bus] = list.filter((d) => this.normalizeBus(d.bus, d.category) === bus).length;
-            return acc;
-        }, {});
+    // /dev row: the class device a column exposes, lit by its live load from /api/devices-realtime.
+    drawDevNode(col, list, used) {
+        const own = col.device.class_devices || [];
+        if (!own.length) return;
+        own.forEach((cls) => used.add(this.classKey(cls)));
+        const main = own.find((cls) => cls.dev) || own[0];
+        const live = list.find((d) => this.liveKey(d) === this.classKey(main));
+        const [major, minor] = String(main.dev || '').split(':');
+        const device = {
+            ...(live || {}),
+            name: main.name,
+            category: live?.category || CLASS_CATEGORY[main.class] || 'char',
+            bus: col.device.bus,
+            driver: col.device.driver || live?.driver || 'n/a',
+            major: live?.major ?? (main.dev ? Number(major) : null),
+            minor: live?.minor ?? (main.dev ? Number(minor) : null),
+            sys_path: live?.sys_path || `/sys/class/${main.class}/${main.name}`
+        };
+        const key = this.deviceKey(device);
+        this.deviceLookup[key] = device;
+        const load = Number(live?.load_norm || 0);
+        const selected = this.selectedDeviceKey === key;
+        const color = CLASS_COLOR[main.class] || 0xbfc8d8;
+        const { fill } = this.flatBox(col.cx, BINDING_Y.dev, col.width, BINDING_Y.devTop - BINDING_Y.devBottom, color, {
+            fillColor: 0x0a222c,
+            fillOpacity: (selected ? 0.5 : 0.16) + load * 0.34,
+            opacity: (selected ? 0.95 : 0.55) + load * 0.35,
+            dashed: main.class === 'net'
+        });
+        fill.userData.device = device;
+        this.interactiveDeviceNodes.push(fill);
+        const name = this.fitText(main.name, col.width - 0.06, [22, 18]);
+        this.textLabel(name.text, selected ? '#ffffff' : '#dffcff', name.font, col.cx, BINDING_Y.dev + 0.08);
+        const more = own.length - 1 + Number(col.device.class_more || 0);
+        const sub = `${main.class === 'net' ? 'via socket' : (main.dev || 'no node')}${more > 0 ? ` +${more}` : ''}`;
+        const subFit = this.fitText(sub, col.width - 0.06, [16, 14]);
+        this.textLabel(subFit.text, '#6b9aa4', subFit.font, col.cx, BINDING_Y.dev - 0.13);
+    }
 
-        this.createStaticLine([new THREE.Vector3(-7.25, 3.38, 0.08), new THREE.Vector3(7.2, 3.38, 0.08)], 0x54d8e8, 0.42, this.subsystemNodes);
-        this.createStaticLine([new THREE.Vector3(-6.2, 2.1, 0.08), new THREE.Vector3(-3.35, 2.1, 0.08), new THREE.Vector3(-2.95, 1.78, 0.08)], 0x54d8e8, 0.34, this.subsystemNodes);
-        this.createStaticLine([new THREE.Vector3(2.45, 2.04, 0.08), new THREE.Vector3(5.15, 2.04, 0.08), new THREE.Vector3(5.75, 1.72, 0.08)], 0x54d8e8, 0.34, this.subsystemNodes);
-
-        const trackingPanels = [
-            { text: `TRACKING CODE 0200A32  ${String(list.length).padStart(2, '0')}/32`, x: -5.05 },
-            { text: `TRACKING CODE 0200B58  ${String(activeDrivers).padStart(2, '0')}/26`, x: -1.65 },
-            { text: `IRQ HOT PATH ${totalIrq.toFixed(1)}`, x: 1.7 },
-            { text: `DMA VECTOR ${totalDma.toFixed(2)}MB`, x: 4.95 }
-        ];
-        trackingPanels.forEach((panel) => {
-            this.createBoxNode(panel.text, new THREE.Vector3(panel.x, 3.02, 0.12), new THREE.Vector3(2.55, 0.28, 0.08), 0x54d8e8, {
-                target: this.subsystemNodes,
-                fillOpacity: 0.06,
-                opacity: 0.72,
-                fontSize: 10,
-                scaleX: 2.15,
-                scaleY: 0.26,
-                labelWidth: 470,
-                labelColor: '#dffcff'
+    // Class devices with no bus device under them (/sys/devices/virtual): no plug, no contacts.
+    drawVirtualGroup(items, layout) {
+        const x0 = layout.virtualLeft;
+        const x1 = layout.virtualRight;
+        const yTop = BINDING_Y.devTop;
+        const yBottom = BINDING_Y.bottom;
+        this.flatBox((x0 + x1) / 2, (yTop + yBottom) / 2, x1 - x0, yTop - yBottom, 0x6b7076, {
+            fillColor: 0x05080c, fillOpacity: 0.22, opacity: 0.5, dashed: true, z: 0.1
+        });
+        const cellW = (x1 - x0 - 0.3) / 2;
+        const cellH = 0.28;
+        const pitchY = 0.34;
+        const rows = Math.floor((BINDING_Y.dev - (yBottom + 0.7)) / pitchY) + 1;
+        const slots = rows * 2;
+        const shown = items.length > slots ? items.slice(0, slots - 1) : items;
+        shown.forEach((d, i) => {
+            const cx = x0 + 0.1 + cellW / 2 + (i % 2) * (cellW + 0.1);
+            const cy = BINDING_Y.dev - Math.floor(i / 2) * pitchY;
+            const key = this.deviceKey(d);
+            this.deviceLookup[key] = d;
+            const load = Number(d.load_norm || 0);
+            const selected = this.selectedDeviceKey === key;
+            const color = CLASS_COLOR[this.normalizeCategory(d.category)] || 0xbfc8d8;
+            const { fill } = this.flatBox(cx, cy, cellW, cellH, color, {
+                fillColor: 0x0a222c,
+                fillOpacity: (selected ? 0.5 : 0.1) + load * 0.34,
+                opacity: (selected ? 0.9 : 0.4) + load * 0.4
             });
+            fill.userData.device = d;
+            this.interactiveDeviceNodes.push(fill);
+            const name = this.fitText(String(d.name || '?'), cellW - 0.06, [18, 16, 14], false);
+            this.textLabel(name.text, selected ? '#ffffff' : '#c8ccd4', name.font, cx, cy);
         });
+        if (items.length > shown.length) {
+            const i = shown.length;
+            this.textLabel(`+${items.length - shown.length}`, '#6b7076', 18,
+                x0 + 0.1 + cellW / 2 + (i % 2) * (cellW + 0.1), BINDING_Y.dev - Math.floor(i / 2) * pitchY);
+        }
+        const virtual = items.every((d) => this.isVirtualDevice(d));
+        this.textLabel(virtual ? 'NO BUS DEVICE' : 'NOT UNDER A SHOWN PLUG', '#9aa2aa', 18, (x0 + x1) / 2, yBottom + 0.4);
+        if (virtual) this.textLabel('made by the kernel', '#6b7076', 16, (x0 + x1) / 2, yBottom + 0.2);
+    }
 
-        const leftPanel = new THREE.Vector3(-4.78, 1.62, 0.14);
-        this.createBoxNode('', leftPanel, new THREE.Vector3(4.25, 2.38, 0.08), 0x54d8e8, {
-            target: this.subsystemNodes,
-            fillOpacity: 0.035,
-            opacity: 0.22,
-            scaleX: 0.1,
-            scaleY: 0.1
-        });
-        const utilityTitle = this.createLabelSprite('UTILITY UNIT KIT', '#ffffff', 480, 19, 2.72, 0.52, 0.36);
-        utilityTitle.position.set(-5.25, 2.43, 0.18);
-        this.scene.add(utilityTitle);
-        this.subsystemNodes.push(utilityTitle);
-        const leftRows = [
-            ['CONTROLLING UNIT', `${String(busCounts.pcie || 0).padStart(2, '0')}39`],
-            ['DATA PAD', `${String(busCounts.usb || 0).padStart(2, '0')}78`],
-            ['CODER-SCRAMBLER', `${String(busCounts.virtual || 0).padStart(2, '0')}5-B`]
+    formatRate(rate) {
+        return `${rate < 10 ? rate.toFixed(1) : Math.round(rate)}/s`;
+    }
+
+    // Counters from the whole driver model (all bus devices, not only the shown columns).
+    drawCounterStrip(layout) {
+        const meta = this.bindingMeta;
+        if (!meta) return;
+        const st = meta.statuses || {};
+        const lines = {};
+        this.bindingDevices.forEach((d) => (d.irqs || []).forEach((irq) => {
+            if (typeof irq.per_sec === 'number') lines[irq.line] = irq.per_sec;
+        }));
+        const rates = Object.values(lines);
+        const irqText = rates.length ? this.formatRate(rates.reduce((a, b) => a + b, 0)) : '...';
+        const buses = Object.entries(meta.buses || {}).sort((a, b) => b[1] - a[1]).map(([bus, n]) => `${bus} ${n}`).join(' · ');
+        const dim = ['#6b7076', 0x3a4a52];
+        const items = [
+            [`BOUND ${st.bound || 0}`, '#dffcff', 0x54d8e8],
+            [`LOADED, NOT BOUND ${st.refused || 0}`, ...(st.refused ? ['#d0a060', 0xd0a060] : dim)],
+            [`NO DRIVER ${st['no driver'] || 0}`, ...(st['no driver'] ? ['#c8ccd4', 0x6b7076] : dim)]
         ];
-        leftRows.forEach((row, idx) => {
-            const y = 1.88 - idx * 0.26;
-            const label = this.createLabelSprite(row[0], '#dffcff', 340, 12, 1.78, 0.28, 0.18);
-            label.position.set(-5.2, y, 0.18);
-            this.scene.add(label);
-            this.subsystemNodes.push(label);
-            this.createBoxNode(row[1], new THREE.Vector3(-3.88, y, 0.16), new THREE.Vector3(0.72, 0.18, 0.06), 0x54d8e8, {
-                target: this.subsystemNodes,
-                fillOpacity: 0.42,
-                opacity: 0.64,
-                fontSize: 10,
-                scaleX: 0.78,
-                scaleY: 0.24,
-                labelWidth: 170,
-                labelColor: '#061014'
-            });
+        if (st.blacklisted) items.push([`BLACKLISTED ${st.blacklisted}`, '#d0a060', 0xd0a060]);
+        if (st['not loaded']) items.push([`MODULE NOT LOADED ${st['not loaded']}`, '#c8ccd4', 0x6b7076]);
+        items.push([`OTHER DRIVERS FIT ${meta.contested || 0}`, ...(meta.contested ? ['#c8ccd4', 0x6b7076] : dim)]);
+        items.push([`IRQ ${irqText}`, '#7fd8ff', 0x54d8e8]);
+        items.push([`${meta.total || 0} BUS DEVICES · ${buses}`, '#bff9ff', 0x54d8e8]);
+        if (meta.shown < meta.total) items.push([`SHOWN ${meta.shown}`, '#9aa2aa', 0x6b7076]);
+
+        const font = 20;
+        const h = 0.3;
+        let x = layout.frameLeft;
+        let y = BINDING_Y.strip;
+        items.forEach(([text, color, edge]) => {
+            const w = Array.from(text).length * (font * 0.6 + 0.2) * LABEL_WORLD_PER_PX + 0.26;
+            if (x + w > layout.frameRight && x > layout.frameLeft) {
+                x = layout.frameLeft;
+                y += h + 0.08;
+            }
+            this.flatBox(x + w / 2, y, w, h, edge, { fillColor: 0x05080c, fillOpacity: 0.5, opacity: 0.7 });
+            this.textLabel(text, color, font, x + w / 2, y);
+            x += w + 0.12;
         });
-        const hotLive = list.filter((d) => (
-            Number(d.load_norm || 0) > 0.12
-            || Number(d.irq_per_sec || 0) > 0.8
-            || Number(d.throughput_mb_s || 0) > 0.05
-        )).length;
-        // Utility kit: one slot per live device (no random filler cells).
-        this.createTinyGrid(
-            new THREE.Vector3(-5.92, 1.12, 0.16),
-            5,
-            4,
-            0.24,
-            0.07,
-            0x54d8e8,
-            Math.min(20, list.length),
-            this.subsystemNodes,
-            { hotCount: Math.min(20, hotLive) }
+    }
+
+    flatBox(cx, cy, w, h, color, options = {}) {
+        const z = options.z ?? 0.16;
+        const target = options.target || this.deviceNodes;
+        const fill = new THREE.Mesh(
+            new THREE.PlaneGeometry(w, h),
+            new THREE.MeshBasicMaterial({
+                color: options.fillColor || 0x05080c,
+                transparent: true,
+                opacity: Math.min(1, options.fillOpacity ?? 0.6),
+                depthWrite: false
+            })
         );
+        fill.position.set(cx, cy, z);
+        const pts = [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]]
+            .map(([sx, sy]) => new THREE.Vector3(cx + sx * w / 2, cy + sy * h / 2, z + 0.002));
+        const opacity = Math.min(1, options.opacity ?? 0.6);
+        const material = options.dashed
+            ? new THREE.LineDashedMaterial({ color, transparent: true, opacity, dashSize: 0.05, gapSize: 0.035 })
+            : new THREE.LineBasicMaterial({ color, transparent: true, opacity });
+        const edge = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), material);
+        if (options.dashed) edge.computeLineDistances();
+        this.scene.add(fill, edge);
+        target.push(fill, edge);
+        return { fill, edge };
+    }
 
-        const rightPanel = new THREE.Vector3(3.76, 1.62, 0.14);
-        this.createBoxNode('', rightPanel, new THREE.Vector3(4.15, 2.42, 0.08), 0x54d8e8, {
-            target: this.subsystemNodes,
-            fillOpacity: 0.035,
-            opacity: 0.22,
-            scaleX: 0.1,
-            scaleY: 0.1
+    textLabel(text, color, font, x, y, target = this.deviceNodes, z = 0.2) {
+        const chars = Math.max(...String(text).split('\n').map((line) => Array.from(line).length));
+        const sprite = this.puzzleLabel(text, color, font, Math.ceil(chars * (font * 0.62 + 0.2)) + 12);
+        sprite.position.set(x, y, z);
+        this.scene.add(sprite);
+        target.push(sprite);
+        return sprite;
+    }
+
+    // Like textLabel, but the first glyph starts at x0.
+    leftLabel(text, color, font, x0, y, target = this.deviceNodes, z = 0.2) {
+        const chars = Math.max(...String(text).split('\n').map((line) => Array.from(line).length));
+        const width = Math.ceil(chars * (font * 0.62 + 0.2)) + 12;
+        const sprite = this.puzzleLabel(text, color, font, width, 'left');
+        sprite.position.set(x0 + (width / 2 - 4) * LABEL_WORLD_PER_PX, y, z);
+        this.scene.add(sprite);
+        target.push(sprite);
+        return sprite;
+    }
+
+    charsFor(width, font) {
+        return Math.max(4, Math.floor(width / ((font * 0.6 + 0.2) * LABEL_WORLD_PER_PX)));
+    }
+
+    // Greedy wrap of parts joined by sep; a part longer than a line flows word by word,
+    // a single word longer than a line is cut with '…'.
+    wrapParts(parts, maxChars, maxLines, sep = ' · ') {
+        const len = (t) => Array.from(t).length;
+        const cut = (t) => (len(t) > maxChars ? `${Array.from(t).slice(0, maxChars - 1).join('')}…` : t);
+        const lines = [];
+        let cur = '';
+        const put = (piece, joiner) => {
+            const next = cur ? `${cur}${joiner}${piece}` : piece;
+            if (len(next) <= maxChars) cur = next;
+            else {
+                lines.push(cur);
+                cur = piece;
+            }
+        };
+        parts.filter(Boolean).map(String).forEach((part) => {
+            if (len(part) <= maxChars) put(part, sep);
+            else part.split(' ').filter(Boolean).forEach((word, i) => put(cut(word), i ? ' ' : sep));
         });
-        const radioTitle = this.createLabelSprite('RADIO ECHO RESULT', '#ffffff', 500, 18, 2.65, 0.48, 0.36);
-        radioTitle.position.set(3.33, 2.42, 0.18);
-        this.scene.add(radioTitle);
-        this.subsystemNodes.push(radioTitle);
-        const echoRows = [
-            ['GEN ROOT LINK', list.length],
-            ['SPIN LINK', busCounts.pcie || 0],
-            ['RX-SC LOCKER', activeDrivers],
-            ['READY POINT', busCounts.usb || 0],
-            ['STATIC CONVERT', busCounts.virtual || 0],
-            ['SPRING MESSAGE', totalIrq.toFixed(1)],
-            ['DIRECT X-FLOW', totalDma.toFixed(2)]
-        ];
-        echoRows.forEach((row, idx) => {
-            const y = 2.02 - idx * 0.22;
-            const name = this.createLabelSprite(row[0], '#dffcff', 330, 11, 1.62, 0.24, 0.16);
-            name.position.set(2.95, y, 0.18);
-            this.scene.add(name);
-            this.subsystemNodes.push(name);
-            const value = this.createLabelSprite(String(row[1]), '#ffffff', 130, 11, 0.72, 0.24, 0.16);
-            value.position.set(4.48, y, 0.18);
-            this.scene.add(value);
-            this.subsystemNodes.push(value);
+        if (cur) lines.push(cur);
+        if (lines.length > maxLines) {
+            const kept = lines.slice(0, maxLines);
+            kept[maxLines - 1] = cut(`${kept[maxLines - 1]} …`);
+            return kept;
+        }
+        return lines;
+    }
+
+    // Per font size, largest first: one line, else two lines split at a separator; truncated last.
+    fitText(text, maxWidth, fonts = [24, 20], split = true) {
+        const raw = String(text || '');
+        const fits = (s, font) => Array.from(s).length * (font * 0.6 + 0.2) * LABEL_WORLD_PER_PX <= maxWidth;
+        for (const font of fonts) {
+            if (fits(raw, font)) return { text: raw, font };
+            if (!split) continue;
+            let best = null;
+            for (let i = 1; i < raw.length - 1; i += 1) {
+                if (!/[_\-\s,.:]/.test(raw[i])) continue;
+                const a = /[_\-\s]/.test(raw[i]) ? raw.slice(0, i) : raw.slice(0, i + 1);
+                const b = raw.slice(i + 1).trim();
+                if (fits(a, font) && fits(b, font) && (!best || Math.max(a.length, b.length) < best.len)) {
+                    best = { text: `${a}\n${b}`, len: Math.max(a.length, b.length) };
+                }
+            }
+            if (best) return { text: best.text, font };
+        }
+        const font = fonts[fonts.length - 1];
+        const max = Math.max(1, Math.floor(maxWidth / ((font * 0.6 + 0.2) * LABEL_WORLD_PER_PX)));
+        return { text: raw.slice(0, max), font };
+    }
+
+    // Labels sized for the screen: the sprite keeps the texture's aspect, so a 22px font
+    // lands near 9px at 720p instead of the ~4px the 12px scene labels get.
+    puzzleLabel(text, color = '#dffcff', font = 22, width = 200, align = 'center') {
+        const scaleY = 0.33;
+        return this.createLabelSprite(text, color, width, font, scaleY * width / 96, scaleY, 0.2, align);
+    }
+
+    addBindingObject(obj, z) {
+        if (z !== undefined) obj.position.z = z;
+        this.scene.add(obj);
+        this.bindingNodes.push(obj);
+        return obj;
+    }
+
+    clearBinding() {
+        this.disposeObjects(this.bindingNodes);
+        this.bindingNodes = [];
+        this.bindingPickNodes = [];
+        this.bindingIrqLabels = {};
+        this.bindingColumns = [];
+    }
+
+    toothHeight(value) {
+        let h = 0;
+        for (const ch of String(value)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+        return TOOTH_HEIGHTS[h % TOOTH_HEIGHTS.length];
+    }
+
+    // Device plug: one tooth per modalias field, its height taken from the field's value.
+    plugShape(x0, x1, fields) {
+        const { edge, bottom } = BINDING_Y;
+        const n = Math.max(1, fields.length);
+        const sw = (x1 - x0) / n;
+        const s = new THREE.Shape();
+        s.moveTo(x0, bottom);
+        s.lineTo(x0, edge);
+        for (let i = 0; i < n; i += 1) {
+            const h = this.toothHeight(fields[i]?.value ?? '');
+            const tx0 = x0 + i * sw + sw * 0.22;
+            const tx1 = x0 + i * sw + sw * 0.78;
+            s.lineTo(tx0, edge);
+            s.lineTo(tx0, edge + h);
+            s.lineTo(tx1, edge + h);
+            s.lineTo(tx1, edge);
+        }
+        s.lineTo(x1, edge);
+        s.lineTo(x1, bottom);
+        s.lineTo(x0, bottom);
+        return s;
+    }
+
+    // Driver socket: a tight notch where its alias pins the field, a wide open recess
+    // where the alias has a wildcard; flat on the tooth tips when the table is unknown.
+    socketShape(x0, x1, fields, demands, lift) {
+        const edge = BINDING_Y.edge + lift;
+        const top = BINDING_Y.top + lift;
+        const n = Math.max(1, fields.length);
+        const sw = (x1 - x0) / n;
+        const s = new THREE.Shape();
+        if (!Array.isArray(demands)) {
+            const seat = edge + Math.max(...TOOTH_HEIGHTS);
+            s.moveTo(x0, seat);
+            s.lineTo(x1, seat);
+        } else {
+            s.moveTo(x0, edge);
+            for (let i = 0; i < n; i += 1) {
+                const sx = x0 + i * sw;
+                if (demands[i]) {
+                    const h = this.toothHeight(fields[i]?.value ?? '');
+                    s.lineTo(sx + sw * 0.22, edge);
+                    s.lineTo(sx + sw * 0.22, edge + h);
+                    s.lineTo(sx + sw * 0.78, edge + h);
+                    s.lineTo(sx + sw * 0.78, edge);
+                } else {
+                    s.lineTo(sx + sw * 0.06, edge);
+                    s.lineTo(sx + sw * 0.06, edge + OPEN_RECESS);
+                    s.lineTo(sx + sw * 0.94, edge + OPEN_RECESS);
+                    s.lineTo(sx + sw * 0.94, edge);
+                }
+            }
+            s.lineTo(x1, edge);
+        }
+        s.lineTo(x1, top);
+        s.lineTo(x0, top);
+        s.closePath();
+        return s;
+    }
+
+    addShape(shape, fill, edge, z, binding) {
+        if (fill) {
+            const mesh = this.addBindingObject(new THREE.Mesh(
+                new THREE.ShapeGeometry(shape),
+                new THREE.MeshBasicMaterial({ color: fill.color, transparent: true, opacity: fill.opacity, depthWrite: false })
+            ), z);
+            if (binding) {
+                mesh.userData.binding = binding;
+                this.bindingPickNodes.push(mesh);
+            }
+        }
+        const pts = shape.getPoints();
+        pts.push(pts[0].clone());
+        const material = edge.dashed
+            ? new THREE.LineDashedMaterial({ color: edge.color, transparent: true, opacity: edge.opacity, dashSize: 0.035, gapSize: 0.03 })
+            : new THREE.LineBasicMaterial({ color: edge.color, transparent: true, opacity: edge.opacity });
+        const line = this.addBindingObject(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), material), z + 0.002);
+        if (edge.dashed) line.computeLineDistances();
+        return line;
+    }
+
+    bindingShortName(device) {
+        const name = String(device.name || '?');
+        if (device.bus === 'hid') return name.split(':').pop();
+        if (name.length > 9 && /:\d+$/.test(name)) return name.replace(/:\d+$/, '');
+        return name;
+    }
+
+    bindingClassText(device) {
+        const own = device.class_devices || [];
+        if (!own.length) return '';
+        const count = own.length + Number(device.class_more || 0);
+        return `${own[0].class}${count > 1 ? ` ×${count}` : ''}`;
+    }
+
+    bindingIdent(device) {
+        const f = {};
+        (device.fields || []).forEach((field) => { f[field.key] = field.value; });
+        if (f.v && f.d) return `${f.v}:${f.d}`;
+        if (f.v && f.p) return `${f.v}:${f.p}`;
+        if (device.bus === 'virtio' && f.d) return `id ${f.d}`;
+        const fields = device.fields || [];
+        if (fields.length > 1) return fields.slice(0, 2).map((field) => `${field.key}${field.value}`).join(' ');
+        return '';
+    }
+
+    bindingPlatformText() {
+        const p = this.bindingMeta?.platform;
+        if (!p) return '';
+        const vendor = String(p.vendor || '');
+        const product = String(p.product || '');
+        const board = product.toLowerCase().startsWith(vendor.toLowerCase()) ? product : [vendor, product].filter(Boolean).join(' ');
+        return [p.hypervisor ? `${p.hypervisor} guest` : '', board, p.cpus ? `${p.cpus} cpu` : ''].filter(Boolean).join(' · ');
+    }
+
+    bindingIrqRate(device) {
+        return (device.irqs || []).reduce((acc, irq) => acc + (typeof irq.per_sec === 'number' ? irq.per_sec : 0), 0);
+    }
+
+    bindingIrqText(device) {
+        const irqs = device.irqs || [];
+        if (!irqs.length) return '';
+        if (!irqs.some((irq) => typeof irq.per_sec === 'number')) return `#${irqs[0].line}`;
+        return this.formatRate(this.bindingIrqRate(device));
+    }
+
+    // Columns fill the visible width; the pitch is capped so a short list does not sprawl.
+    computeBindingLayout(count) {
+        const n = Math.max(1, count);
+        const aspect = this.camera ? this.camera.aspect : 1.6;
+        const half = Math.min(9.6, VIEW_HALF_HEIGHT * aspect) - 0.3;
+        const fixed = LABEL_COLUMN + 0.3 + VIRTUAL_WIDTH + 0.15;
+        const pitch = Math.min(MAX_PITCH, (2 * half - fixed) / n);
+        const frameLeft = -(fixed + pitch * n) / 2;
+        const left = frameLeft + LABEL_COLUMN;
+        const right = left + pitch * n;
+        const virtualLeft = right + 0.3;
+        return {
+            frameLeft, left, right, pitch, width: pitch * 0.86,
+            virtualLeft, virtualRight: virtualLeft + VIRTUAL_WIDTH, frameRight: virtualLeft + VIRTUAL_WIDTH + 0.15
+        };
+    }
+
+    bindingSignatureOf(binding) {
+        return JSON.stringify([
+            this.focusKey,
+            this.camera ? this.camera.aspect.toFixed(3) : '',
+            this.renderer ? this.renderer.domElement.height : 0,
+            binding?.meta?.buses || {},
+            binding?.meta?.platform || {},
+            (binding?.devices || []).map((d) => [
+                d.bus, d.id, d.status, d.driver,
+                (d.candidates || []).map((c) => [c.module, c.state, c.demands]),
+                (d.class_devices || []).map((c) => c.name), d.class_more,
+                (d.fields || []).map((f) => f.value),
+                (d.resources || []).map((r) => r.kind), (d.irqs || []).map((i) => i.line)
+            ])
+        ]);
+    }
+
+    buildBindingPuzzle(binding) {
+        const devices = Array.isArray(binding?.devices) ? binding.devices : [];
+        this.bindingDevices = devices;
+        this.bindingMeta = binding?.meta || null;
+        if (this.focusKey && !devices.some((d) => `${d.bus}:${d.id}` === this.focusKey)) this.setFocus(null);
+        const signature = this.bindingSignatureOf(binding);
+        if (signature !== this.bindingSignature) {
+            this.bindingSignature = signature;
+            this.clearBinding();
+            this.drawBindingPuzzle(devices);
+        }
+        this.updateBindingIrqLabels(devices);
+    }
+
+    bindingLine(points, color, opacity) {
+        return this.addBindingObject(new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(points),
+            new THREE.LineBasicMaterial({ color, transparent: true, opacity })
+        ));
+    }
+
+    drawBindingPuzzle(devices) {
+        const layout = this.computeBindingLayout(devices.length);
+        this.bindingLayout = layout;
+        this.bindingColumns = [];
+        if (!devices.length) return;
+        const focus = this.focusKey ? devices.find((d) => `${d.bus}:${d.id}` === this.focusKey) : null;
+        if (focus) {
+            const zones = this.focusZones(layout);
+            this.drawPuzzleFrame(layout, layout.frameRight - 0.15, zones.b0);
+            this.drawBusRail(focus.bus, zones.a0, zones.a1, 1);
+            this.drawColumn(focus, zones.cx, zones.pieceW, true);
+            this.drawFocusMatrix(focus, zones);
+            return;
+        }
+        this.drawPuzzleFrame(layout, layout.right, null);
+        const { left, pitch, width } = layout;
+        let busStart = 0;
+        devices.forEach((device, i) => {
+            if (i === devices.length - 1 || devices[i + 1].bus !== device.bus) {
+                this.drawBusRail(device.bus, left + pitch * busStart + 0.05, left + pitch * (i + 1) - 0.05, i + 1 - busStart);
+                busStart = i + 1;
+            }
+            this.drawColumn(device, left + pitch * (i + 0.5), width, false);
+        });
+    }
+
+    // Frame, the two boundary lines, row captions and the platform line. platformX: left
+    // edge of the platform text, or null to centre it under the columns.
+    drawPuzzleFrame(layout, lineRight, platformX) {
+        const Y = BINDING_Y;
+        const { frameLeft, frameRight, left } = layout;
+        const V = (x, y, z) => new THREE.Vector3(x, y, z);
+        const frameGeo = new THREE.PlaneGeometry(frameRight - frameLeft, Y.frameTop - Y.frameBottom);
+        const frame = new THREE.Mesh(frameGeo, new THREE.MeshBasicMaterial({ color: 0x041014, transparent: true, opacity: 0.16, depthWrite: false }));
+        frame.position.set((frameLeft + frameRight) / 2, (Y.frameTop + Y.frameBottom) / 2, -0.22);
+        this.addBindingObject(frame);
+        this.bindingLine([V(frameLeft, Y.frameTop, -0.2), V(frameRight, Y.frameTop, -0.2), V(frameRight, Y.frameBottom, -0.2),
+            V(frameLeft, Y.frameBottom, -0.2), V(frameLeft, Y.frameTop, -0.2)], 0x54d8e8, 0.28);
+
+        const captionX = frameLeft + LABEL_COLUMN / 2;
+        [[Y.userLine, 'USER / KERNEL'], [Y.edge, 'KERNEL / HW']].forEach(([y, text]) => {
+            this.bindingLine([V(left - 0.05, y, 0.02), V(lineRight + 0.05, y, 0.02)], 0x54d8e8, 0.2);
+            this.textLabel(text, '#4f8f99', 16, captionX, y, this.bindingNodes);
+        });
+        [['/DEV', Y.dev], ['CLASS', Y.tab], ['DRIVER', (Y.top + Y.edge) / 2 + 0.12], ['DEVICE', (Y.edge + Y.bottom) / 2 - 0.12],
+            ['IRQ', Y.irq], ['BUS', Y.rail]].forEach(([text, y]) => {
+            this.textLabel(text, '#6b7076', 18, captionX, y, this.bindingNodes);
         });
 
-        const kernelLabel = this.createLabelSprite('LINUX KERNEL CONTACT GRID', '#dffcff', 560, 13, 2.95, 0.38, 0.26);
-        kernelLabel.position.set(-1.25, 0.82, 0.16);
-        this.scene.add(kernelLabel);
-        this.subsystemNodes.push(kernelLabel);
-        // Contact grid: ~3 contact cells per device; hot cells track live load/irq.
-        this.createTinyGrid(
-            new THREE.Vector3(-3.75, 0.38, 0.14),
-            22,
-            4,
-            0.17,
-            0.08,
-            0x54d8e8,
-            Math.min(88, Math.max(list.length * 3, list.length ? 6 : 0)),
-            this.subsystemNodes,
-            { hotCount: Math.min(88, Math.max(hotLive * 3, hotLive ? 2 : 0)) }
-        );
-        const kernelParts = [
-            ['BUS', -3.75], ['DRV', -2.55], ['PROBE', -1.35], ['IRQ', -0.15], ['DMA', 1.05], ['UDEV', 2.25], ['VFS', 3.45]
-        ];
-        kernelParts.forEach(([label, x]) => {
-            const sprite = this.createLabelSprite(label, '#dffcff', 190, 11, 0.9, 0.24, 0.16);
-            sprite.position.set(x, -0.42, 0.16);
-            this.scene.add(sprite);
-            this.subsystemNodes.push(sprite);
+        const platform = this.bindingPlatformText();
+        if (platform) {
+            this.textLabel('HW', '#6b7076', 18, captionX, Y.ground, this.bindingNodes);
+            if (platformX === null) this.textLabel(platform, '#9aa2aa', 18, (left + lineRight) / 2, Y.ground, this.bindingNodes);
+            else this.leftLabel(`under it all: ${platform}`, '#9aa2aa', 18, platformX, Y.ground, this.bindingNodes);
+        }
+    }
+
+    drawBusRail(bus, gx0, gx1, shown) {
+        const Y = BINDING_Y;
+        const z = 0.15;
+        const V = (x, y) => new THREE.Vector3(x, y, z);
+        this.bindingLine([V(gx0, Y.rail + 0.06), V(gx0, Y.rail), V(gx1, Y.rail), V(gx1, Y.rail + 0.06)], 0x54d8e8, 0.6);
+        const total = Number(this.bindingMeta?.buses?.[bus] || shown);
+        const busText = this.fitText(`${bus}${total > shown ? ` ${shown}/${total}` : ''}`, gx1 - gx0, [18, 16]);
+        this.textLabel(busText.text, '#7fd8ff', busText.font, (gx0 + gx1) / 2, Y.bus, this.bindingNodes);
+    }
+
+    // One device column: pins, plug, sockets of the fitting drivers, class tab, /dev connector.
+    // big: the focused piece, with its teeth named.
+    drawColumn(device, cx, width, big) {
+        const Y = BINDING_Y;
+        const z = 0.15;
+        const V = (x, y, zz = z) => new THREE.Vector3(x, y, zz);
+        const x0 = cx - width / 2;
+        const x1 = cx + width / 2;
+        const fields = Array.isArray(device.fields) && device.fields.length ? device.fields : [{ key: 'name', value: device.id }];
+        const bound = device.status === 'bound';
+        const candidates = device.candidates || [];
+        const main = candidates[0];
+        const lift = main && !bound ? BINDING_LIFT : 0;
+        const nameFonts = big ? [28, 24, 20, 18] : [24, 20, 18, 16];
+
+        const pins = [
+            ...(device.resources || []).map((r) => (r.kind === 'mem' ? [0x8a9a8a, 0.8] : [0x6b7076, 0.8])),
+            ...(device.irqs || []).map(() => [0x54d8e8, 0.85])
+        ].slice(0, 8);
+        if (!pins.length) pins.push([0x6b7076, 0.4]);
+        pins.forEach(([color, opacity], k) => {
+            const px = pins.length === 1 ? cx : x0 + 0.08 + (width - 0.16) * k / (pins.length - 1);
+            this.addBindingObject(new THREE.LineSegments(
+                new THREE.BufferGeometry().setFromPoints([V(px, Y.bottom), V(px, Y.pinBreakTop), V(px, Y.pinBreakBottom), V(px, Y.rail)]),
+                new THREE.LineBasicMaterial({ color, transparent: true, opacity })
+            ));
         });
 
-        const devicesByCategory = {};
-        this.subsystemOrder.forEach((category) => {
-            devicesByCategory[category] = [];
-        });
-        hotDevices.forEach((device) => {
-            const category = this.normalizeCategory(device.category);
-            devicesByCategory[category].push(device);
-        });
-
-        const groupLayout = [
-            { category: 'block', label: 'BLOCK I/O', x: -6.4, y: -2.52, cols: 3, max: 6 },
-            { category: 'net', label: 'NETDEV', x: -3.35, y: -2.52, cols: 2, max: 4 },
-            { category: 'char', label: 'CHARDEV', x: -1.02, y: -2.52, cols: 2, max: 4 },
-            { category: 'input', label: 'INPUT', x: 1.18, y: -2.52, cols: 2, max: 4 },
-            { category: 'usb', label: 'USB/HOTPLUG', x: 3.48, y: -2.52, cols: 3, max: 6 }
-        ];
-        const selectedCandidates = [];
-
-        groupLayout.forEach((group) => {
-            const categoryDevices = (devicesByCategory[group.category] || []).slice(0, group.max);
-            const color = this.subsystemColors[group.category] || 0x54d8e8;
-            const panelWidth = group.cols === 3 ? 2.55 : 1.78;
-            const panelHeight = 1.08;
-            this.createBoxNode('', new THREE.Vector3(group.x + panelWidth / 2 - 0.55, group.y - 0.25, 0.09), new THREE.Vector3(panelWidth, panelHeight, 0.06), color, {
-                target: this.deviceNodes,
-                fillOpacity: 0.025,
-                opacity: 0.18,
-                scaleX: 0.05,
-                scaleY: 0.05
+        this.addShape(this.plugShape(x0, x1, fields),
+            { color: 0x0a222c, opacity: 0.62 },
+            { color: bound ? 0x54d8e8 : 0x6b7076, opacity: bound ? 0.85 : 0.7 },
+            z, device);
+        if (big) {
+            const sw = width / fields.length;
+            fields.forEach((f, i) => {
+                const key = this.fitText(f.key, sw - 0.02, [16, 14], false);
+                this.textLabel(key.text, '#4f8f99', key.font, x0 + sw * (i + 0.5), Y.edge - 0.1, this.bindingNodes);
             });
+        }
+        const plugName = this.fitText(this.bindingShortName(device), width - 0.06, nameFonts, false);
+        this.textLabel(plugName.text, bound ? '#dffcff' : '#9aa2aa', plugName.font, cx, Y.edge - 0.3, this.bindingNodes);
+        const kind = this.fitText(String(device.kind || device.bus), width - 0.06, [16, 14]);
+        this.textLabel(kind.text, '#6b7076', kind.font, cx, Y.edge - 0.58, this.bindingNodes);
+        const ident = this.bindingIdent(device);
+        if (ident) {
+            const identFit = this.fitText(ident, width - 0.06, [16, 14]);
+            this.textLabel(identFit.text, '#4f8f99', identFit.font, cx, Y.bottom + 0.17, this.bindingNodes);
+        }
 
-            const groupLabel = this.createLabelSprite(group.label, '#dffcff', 300, 11, 1.22, 0.28, 0.18);
-            groupLabel.position.set(group.x + panelWidth / 2 - 0.55, group.y + 0.38, 0.15);
-            this.scene.add(groupLabel);
-            this.deviceNodes.push(groupLabel);
+        candidates.slice(1, 3).forEach((cand, k) => {
+            const ghost = this.socketShape(x0, x1, fields, cand.demands, lift);
+            const line = this.addShape(ghost, null, { color: CANDIDATE_COLOR[cand.state] || 0x6b7076, opacity: 0.75, dashed: true }, z - 0.03);
+            line.position.x += 0.06 * (k + 1);
+            line.position.y += 0.06 * (k + 1);
+        });
+        const midSocket = (Y.top + Y.edge) / 2 + lift;
+        if (main) {
+            const color = bound ? CANDIDATE_COLOR.bound : (CANDIDATE_COLOR[main.state] || 0x6b7076);
+            this.addShape(this.socketShape(x0, x1, fields, main.demands, lift),
+                { color: 0x101a22, opacity: bound ? 0.88 : 0.55 },
+                { color, opacity: bound ? 0.9 : 0.75, dashed: !bound },
+                z, device);
+            const driver = this.fitText(device.driver || main.module || '', width - 0.06, nameFonts);
+            this.textLabel(driver.text, bound ? '#c8ccd4' : '#9aa2aa', driver.font, cx, midSocket + 0.14, this.bindingNodes);
+            const plain = (s) => String(s || '').replace(/-/g, '_');
+            const sub = !bound ? (STATUS_TEXT[device.status] || device.status)
+                : (device.module && plain(device.module) !== plain(device.driver) ? device.module : (device.builtin ? 'built in' : 'module'));
+            const subFit = this.fitText(sub, width - 0.06, [16, 14]);
+            this.textLabel(subFit.text, device.status === 'blacklisted' ? '#d0a060' : '#6b7076', subFit.font, cx, midSocket - 0.2, this.bindingNodes);
+        } else {
+            const seat = Y.edge + Math.max(...TOOTH_HEIGHTS);
+            const slot = new THREE.Shape();
+            slot.moveTo(x0, seat);
+            slot.lineTo(x1, seat);
+            slot.lineTo(x1, Y.top);
+            slot.lineTo(x0, Y.top);
+            slot.closePath();
+            this.addShape(slot, { color: 0x05080c, opacity: 0.3 }, { color: 0x3a4a52, opacity: 0.8, dashed: true }, z, device);
+            const empty = this.fitText(STATUS_TEXT[device.status] || device.status, width - 0.06, [18, 16]);
+            this.textLabel(empty.text, '#9aa2aa', empty.font, cx, (seat + Y.top) / 2, this.bindingNodes);
+        }
 
-            categoryDevices.forEach((device, localIdx) => {
-                const load = Number(device.load_norm || 0);
-                const col = localIdx % group.cols;
-                const row = Math.floor(localIdx / group.cols);
-                const x = group.x + col * 0.74;
-                const y = group.y - row * 0.42;
-                const bus = this.normalizeBus(device.bus, device.category);
-                const name = String(device.name || 'dev').slice(0, 8);
-                const mm = device.major != null && device.minor != null ? `${device.major}:${device.minor}` : 'hot';
-                const key = this.deviceKey(device);
-                const isSelected = this.selectedDeviceKey === key;
-                this.deviceLookup[key] = device;
+        const classText = this.bindingClassText(device);
+        if (classText) {
+            const tab = new THREE.Shape();
+            tab.moveTo(x0 + 0.04, Y.top + lift);
+            tab.lineTo(x0 + 0.04, Y.tabTop);
+            tab.lineTo(x1 - 0.04, Y.tabTop);
+            tab.lineTo(x1 - 0.04, Y.top + lift);
+            this.addShape(tab, { color: 0x0b1820, opacity: 0.7 }, { color: 0x7fd8ff, opacity: 0.6 }, z, device);
+            const tabFit = this.fitText(classText, width - 0.1, [20, 16]);
+            this.textLabel(tabFit.text, '#bff9ff', tabFit.font, cx, (Y.top + lift + Y.tabTop) / 2, this.bindingNodes);
+            this.bindingLine([V(cx, Y.tabTop), V(cx, Y.devBottom)], 0x7fd8ff, 0.5);
+        }
 
-                const node = this.createBoxNode(
-                    name,
-                    new THREE.Vector3(x, y, 0.16),
-                    new THREE.Vector3(0.62, 0.27, 0.1),
-                    color,
-                    {
-                        target: this.deviceNodes,
-                        fillOpacity: (isSelected ? 0.42 : 0.1) + load * 0.24,
-                        opacity: (isSelected ? 0.92 : 0.48) + load * 0.28,
-                        fontSize: 12,
-                        scaleX: 0.9,
-                        scaleY: 0.28,
-                        labelWidth: 260,
-                        labelColor: isSelected ? '#ffffff' : '#dffcff'
-                    }
-                );
-                node.fill.userData.device = device;
-                this.interactiveDeviceNodes.push(node.fill);
-                selectedCandidates.push(device);
+        this.bindingColumns.push({ device, cx, x0, x1, width });
+        this.bindingIrqLabels[`${device.bus}:${device.id}`] = { x: cx, z, width, sprite: null, text: '' };
+    }
 
-                const detail = this.createLabelSprite(`${bus.toUpperCase()} ${mm}`, '#bff9ff', 250, 10, 0.94, 0.24, 0.14);
-                detail.position.set(x, y - 0.27, 0.16);
-                this.scene.add(detail);
-                this.deviceNodes.push(detail);
+    // Focus mode: the piece on the left, the path through the kernel in the middle,
+    // the match matrix on the right; all on the overview's rows.
+    focusZones(layout) {
+        const a0 = layout.left + 0.05;
+        const a1 = a0 + FOCUS_PIECE;
+        const c1 = layout.frameRight - 0.2;
+        const c0 = c1 - Math.min(5.6, (c1 - a1) * 0.44);
+        return { a0, a1, cx: (a0 + a1) / 2, pieceW: FOCUS_PIECE, b0: a1 + 0.35, b1: c0 - 0.4, c0, c1 };
+    }
 
-                if (selectedCandidates.length <= 14) {
-                    const targetX = -3.75 + (selectedCandidates.length % 22) * 0.25;
-                    const targetY = 0.38 - (selectedCandidates.length % 4) * 0.25;
-                    this.createStaticLine([
-                        new THREE.Vector3(x, y + 0.15, 0.12),
-                        new THREE.Vector3(targetX, targetY, 0.12)
-                    ], color, isSelected ? 0.34 : 0.08 + load * 0.2, this.deviceNodes);
+    compactValue(value) {
+        const v = String(value ?? '');
+        return /^[0-9A-Fa-f]{8}$/.test(v) ? v.replace(/^0+(?=.{4})/, '') : v;
+    }
+
+    // Columns: the device's modalias fields; rows: every driver whose alias line fits.
+    // A filled cell is a field the alias pins to this exact value, '*' a wildcard.
+    drawFocusMatrix(device, zones) {
+        const Y = BINDING_Y;
+        const target = this.bindingNodes;
+        const { c0, c1 } = zones;
+        const V = (x, y) => new THREE.Vector3(x, y, 0.1);
+        const fields = Array.isArray(device.fields) && device.fields.length ? device.fields : [{ key: 'name', value: device.id }];
+        const candidates = device.candidates || [];
+        const nameW = Math.min(1.9, (c1 - c0) * 0.36);
+        const m0 = c0 + nameW;
+        const cw = (c1 - m0) / fields.length;
+        const cell = (i) => m0 + cw * (i + 0.5);
+        const rowY = (k) => Y.edge + 0.3 + k * 0.3;
+        const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
+
+        this.leftLabel('WHY THIS DRIVER', '#54d8e8', 22, c0, Y.dev + 0.1, target);
+        const sub = this.wrapParts(['the device\'s modalias fields sit under the line', 'every driver alias that fits sits above it'],
+            this.charsFor(c1 - c0, 16), 2, ', ');
+        sub.forEach((line, i) => this.leftLabel(line, '#6b7076', 16, c0, Y.dev - 0.12 - i * 0.16, target));
+
+        const shown = candidates.length > 4 ? candidates.slice(0, 3) : candidates;
+        const topRow = shown.length ? rowY(shown.length - 1) + 0.12 : Y.edge + 0.1;
+        fields.forEach((_, i) => this.bindingLine([V(cell(i), Y.edge - 0.02), V(cell(i), topRow)], 0x54d8e8, 0.1));
+        shown.forEach((cand, k) => {
+            const y = rowY(k);
+            const color = CANDIDATE_COLOR[cand.state] || 0x6b7076;
+            const pinned = Array.isArray(cand.demands) ? cand.demands.filter(Boolean).length : null;
+            const name = this.fitText(`${cand.module} · ${cand.state}${pinned !== null ? ` · ${pinned}/${fields.length}` : ''}`,
+                nameW - 0.08, [18, 16, 14], false);
+            this.leftLabel(name.text, cand.state === 'bound' ? '#dffcff' : hex(color), name.font, c0, y, target);
+            if (!Array.isArray(cand.demands)) {
+                this.flatBox((m0 + c1) / 2, y, c1 - m0 - 0.06, 0.2, 0x6b7076, { fillOpacity: 0.3, opacity: 0.6, dashed: true, target, z: 0.12 });
+                this.textLabel('no ID table published', '#9aa2aa', 16, (m0 + c1) / 2, y, target);
+                return;
+            }
+            fields.forEach((_, i) => {
+                if (cand.demands[i]) {
+                    this.flatBox(cell(i), y, Math.min(cw * 0.62, 0.4), 0.17, color, {
+                        fillColor: color, fillOpacity: cand.state === 'bound' ? 0.45 : 0.25, opacity: 0.9, target, z: 0.12
+                    });
+                } else {
+                    this.textLabel('*', '#6b7076', 20, cell(i), y, target);
                 }
             });
         });
-
-        const selectedDevice = selectedCandidates.find((device) => this.deviceKey(device) === this.selectedDeviceKey)
-            || selectedCandidates[0]
-            || null;
-        if (selectedDevice) {
-            this.selectedDeviceKey = this.selectedDeviceKey || this.deviceKey(selectedDevice);
+        if (shown.length < candidates.length) {
+            this.leftLabel(`+${candidates.length - shown.length} more drivers fit`, '#6b7076', 16, c0, rowY(shown.length), target);
         }
-        this.updateDeviceDetail(selectedDevice);
+        if (!candidates.length) {
+            this.leftLabel('no driver alias fits this modalias', '#9aa2aa', 18, c0, rowY(0), target);
+        }
 
-    }
+        this.leftLabel(this.bindingShortName(device), '#dffcff', 18, c0, Y.edge - 0.24, target);
+        fields.forEach((f, i) => {
+            const key = this.fitText(f.key, cw - 0.04, [18, 16, 14], false);
+            this.textLabel(key.text, '#6b9aa4', key.font, cell(i), Y.edge - 0.14, target);
+            const value = this.fitText(this.compactValue(f.value), cw - 0.04, [18, 16, 14], false);
+            this.textLabel(value.text, '#dffcff', value.font, cell(i), Y.edge - 0.34, target);
+        });
 
-    spawnPulse(line) {
-        const d = line.userData.device || {};
-        const baseLoad = Number(line.userData.load_norm || d.load_norm || 0.12);
-        const pulse = new THREE.Mesh(
-            new THREE.SphereGeometry(0.05 + baseLoad * 0.07, 10, 10),
-            new THREE.MeshBasicMaterial({
-                color: 0xb0bac7,
-                transparent: true,
-                opacity: 0.88
-            })
-        );
-        pulse.userData = {
-            line,
-            t: Math.random() * 0.2,
-            speed: 0.25 + baseLoad * 1.6
+        const chars = this.charsFor(c1 - c0, 18);
+        const bound = candidates.find((c) => c.state === 'bound');
+        const hardWrap = (label, text) => {
+            const all = Array.from(`${label} ${text}`);
+            const lines = [];
+            for (let i = 0; i < all.length && lines.length < 2; i += chars) lines.push(all.slice(i, i + chars).join(''));
+            if (all.length > chars * 2) lines[1] = `${lines[1].slice(0, -1)}…`;
+            return lines;
         };
-        pulse.position.copy(line.userData.curve.getPoint(pulse.userData.t));
-        this.scene.add(pulse);
-        this.pulses.push(pulse);
+        const raw = [
+            ...hardWrap('modalias', device.modalias || 'none').map((t) => [t, '#6b9aa4']),
+            ...(bound?.pattern ? hardWrap('alias', bound.pattern).map((t) => [t, '#7fd8ff']) : [])
+        ];
+        let y = Y.edge - 0.6;
+        raw.forEach(([line, color]) => {
+            this.leftLabel(line, color, 18, c0, y, target);
+            y -= 0.19;
+        });
+
+        const top = Math.min(Y.irq - 0.03, y - 0.08);
+        const room = Math.max(1, Math.min(4, Math.floor((top - Y.frameBottom - 0.1) / 0.19) + 1));
+        const verdict = this.wrapParts(this.bindingVerdict(device), chars, room, '. ');
+        verdict.forEach((line, i) => this.leftLabel(line, '#c8ccd4', 18, c0, top - i * 0.19, target));
     }
 
-    updateLinksAndPulses(dt) {
-        this.links.forEach((line) => {
-            const load = Number(line.userData.load_norm || 0.08);
-            line.userData.pulseCooldown -= dt;
-            const pulseRate = 0.35 + load * 3.8;
-            if (line.userData.pulseCooldown <= 0) {
-                this.spawnPulse(line);
-                line.userData.pulseCooldown = 1 / Math.max(0.2, pulseRate);
-            }
-            line.material.opacity = Math.max(0.14, 0.2 + load * 0.45);
-            line.material.needsUpdate = true;
+    // What the driver core and udev would do with this device, from the candidate states.
+    bindingVerdict(device) {
+        const all = device.candidates || [];
+        const others = all.filter((c) => c.state !== 'bound');
+        const names = (state) => others.filter((c) => c.state === state).map((c) => c.module).join(', ');
+        const blocked = others.filter((c) => c.state === 'blacklisted')
+            .map((c) => `${c.module} (${c.blacklisted_by || 'modprobe.d'})`).join(', ');
+        const out = [];
+        if (device.status === 'bound') {
+            const main = all.find((c) => c.state === 'bound');
+            if (main && !Array.isArray(main.demands)) out.push(`${device.driver} publishes no ID table for this bus: built in, or matched by name`);
+            if (names('loaded')) out.push(`also loaded and fitting: ${names('loaded')}; after an unbind a re-probe would offer the device to it`);
+            if (names('not loaded')) out.push(`fits but not loaded: ${names('not loaded')}`);
+            if (blocked) out.push(`kept out by blacklist: ${blocked}`);
+            if (!others.length) out.push(`no other driver's alias fits: after an unbind the device would stay without a driver`);
+        } else if (device.status === 'refused') {
+            out.push(`${names('loaded') || 'a loaded driver'} is loaded and its alias fits, but its probe() did not keep the device`);
+        } else if (device.status === 'not loaded') {
+            out.push(`the modules that fit are not loaded: ${names('not loaded')}`);
+            out.push('modprobe of the modalias would load them');
+        } else if (device.status === 'blacklisted') {
+            out.push(`only blacklisted modules fit: ${blocked}`);
+        } else {
+            out.push('no line in modules.alias or modules.builtin.modinfo matches this modalias');
+        }
+        return out;
+    }
+
+    formatNumber(n) {
+        const v = Number(n) || 0;
+        return v < 10 && !Number.isInteger(v) ? v.toFixed(1) : String(Math.round(v));
+    }
+
+    // The focused device's path, row by row on the overview's bands, from /dev down to the bus.
+    focusRows(device, detail) {
+        const Y = BINDING_Y;
+        const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+        const rate = (bps) => `${this.formatBytes(bps)}/s`;
+        const info = detail.class_info;
+        const live = detail.live;
+        const nodes = (detail.nodes || []).map((n) => (n.class === 'net'
+            ? `${n.name}: no /dev node, reached through sockets`
+            : `${CLASS_NODE[n.class] || '/dev/'}${n.name} ${n.dev}`));
+        if (detail.nodes_more) nodes.push(`+${detail.nodes_more} more`);
+        if (!nodes.length) nodes.push('no /dev node of its own');
+
+        let cls = ['no class device: nothing above the driver here'];
+        if (info?.class === 'block') {
+            const inFlight = Array.isArray(info.in_flight) ? `in flight ${info.in_flight.join(' r / ')} w` : '';
+            cls = [[
+                'blk-mq', `${info.scheduler || 'no'} scheduler`,
+                info.hw_queues ? `${plural(info.hw_queues, 'hw queue')} × ${info.tags || '?'} tags` : '',
+                info.capacity !== null && info.capacity !== undefined ? this.formatBytes(info.capacity) : '',
+                plural(info.partitions || 0, 'partition'), info.rotational ? 'rotational' : ''
+            ], live ? [
+                `now ${this.formatNumber(live.read_iops)} r/s ${rate(live.read_bps)}`,
+                `${this.formatNumber(live.write_iops)} w/s ${rate(live.write_bps)}`,
+                `busy ${this.formatNumber(live.busy_pct)}%`, live.await_ms !== null ? `await ${this.formatNumber(live.await_ms)} ms` : '', inFlight
+            ] : ['now: measuring', inFlight]];
+        } else if (info?.class === 'net') {
+            cls = [[
+                'netdev', `${info.rx_queues} rx / ${plural(info.tx_queues, 'tx queue')}`, `mtu ${info.mtu}`, info.operstate,
+                info.speed ? `${info.speed} Mb/s` : '', `txqueuelen ${info.tx_queue_len}`
+            ], live ? [
+                `now rx ${rate(live.rx_bytes)} ${this.formatNumber(live.rx_packets)} pkt/s`,
+                `tx ${rate(live.tx_bytes)} ${this.formatNumber(live.tx_packets)} pkt/s`,
+                `since boot drops ${info.drops} errors ${info.errors}`
+            ] : ['now: measuring', `since boot drops ${info.drops} errors ${info.errors}`]];
+        } else if (info?.class === 'drm') {
+            cls = [['drm', ...(info.connectors || []).map((c) => `${c.name} ${c.status || ''}`)]];
+        } else if (info?.class === 'input') {
+            cls = [['input core → evdev', ...(info.inputs || [])]];
+        } else if (info?.class === 'sound') {
+            cls = [['alsa', info.card ? `card ${info.card}` : '', `${info.playback} playback / ${info.capture} capture`]];
+        } else if (info?.class === 'tty') {
+            cls = [['tty core', plural(info.ports || 0, 'port')]];
+        } else if (info) {
+            cls = [[info.class, info.name]];
+        }
+        if (!Array.isArray(cls[0])) cls = [cls];
+
+        const drv = detail.driver || {};
+        const mod = drv.module;
+        let driver;
+        if (!drv.name) {
+            driver = [[STATUS_TEXT[device.status] || 'no driver bound']];
+        } else {
+            const where = !mod ? '' : mod.builtin ? 'built into the kernel'
+                : [`module ${mod.name}`, mod.size ? this.formatBytes(mod.size) : '', mod.refcount !== undefined ? `refcount ${mod.refcount}` : '',
+                    mod.used_by?.length ? `used by ${mod.used_by.join(', ')}` : ''].filter(Boolean).join(' · ');
+            const ops = CLASS_OPS[info?.class];
+            driver = [[drv.name, where], [
+                ops ? `class interface ${ops}` : '',
+                drv.bound_devices ? `drives ${plural(drv.bound_devices, 'device')} on ${device.bus}` : ''
+            ]];
+        }
+
+        const resources = (device.resources || []).map((r) => `${r.kind} window ${this.formatBytes(r.size)}${r.prefetch ? ' pf' : ''}`);
+        const power = detail.power?.runtime ? `runtime pm ${detail.power.runtime}${detail.power.control ? ` (${detail.power.control})` : ''}` : '';
+        const facts = [...(detail.device || []).map(([k, v]) => `${k} ${v}`), ...resources,
+            device.dma_bits ? `dma ${device.dma_bits}-bit` : '', power];
+
+        const rates = {};
+        (device.irqs || []).forEach((irq) => { rates[irq.line] = irq; });
+        const irqs = (detail.irqs || []).map((irq) => {
+            const b = rates[irq.line] || {};
+            return [`irq ${irq.line}`, b.chip, b.action, typeof b.per_sec === 'number' ? this.formatRate(b.per_sec) : '',
+                irq.affinity ? `cpu ${irq.affinity}` : ''].filter(Boolean).join(' ');
         });
 
-        this.pulses = this.pulses.filter((p) => {
-            p.userData.t += p.userData.speed * dt;
-            if (p.userData.t >= 1) {
-                this.scene.remove(p);
-                if (p.geometry) p.geometry.dispose();
-                if (p.material) p.material.dispose();
-                return false;
-            }
-            const point = p.userData.line.userData.curve.getPoint(p.userData.t);
-            p.position.copy(point);
-            p.material.opacity = Math.max(0, 1 - p.userData.t);
-            return true;
+        const chain = (detail.topology || []).map((n) => `${n.name}${n.bus ? ` [${n.bus}${n.driver ? ` ${n.driver}` : ''}]` : ''}`);
+        return [
+            { y0: Y.devBottom, y1: Y.devTop, groups: [nodes], lines: 2 },
+            { y0: Y.top + 0.03, y1: Y.userLine - 0.03, groups: cls, lines: 2 },
+            { y0: Y.edge + 0.05, y1: Y.top - 0.04, groups: driver, lines: 4 },
+            { y0: Y.bottom + 0.04, y1: Y.edge - 0.05, groups: [facts], lines: 4 },
+            { y0: Y.pinBreakBottom - 0.08, y1: Y.pinBreakTop + 0.12, groups: [irqs.length ? irqs : ['no IRQ line of its own']], lines: 2 },
+            { y0: Y.bus - 0.12, y1: Y.rail + 0.05, groups: [chain.length ? chain : ['outside /sys/devices']], lines: 2, sep: ' → ' }
+        ];
+    }
+
+    drawFocusPath(device, zones) {
+        const detail = this.focusDetail && this.focusDetail.key === this.focusKey ? this.focusDetail : null;
+        const { b0, b1 } = zones;
+        const font = 22;
+        const pitch = 0.21;
+        const chars = this.charsFor(b1 - b0 - 0.16, font);
+        if (!detail) {
+            this.leftLabel('reading /sys ...', '#6b7076', font, b0 + 0.08, BINDING_Y.dev);
+            return;
+        }
+        this.focusRows(device, detail).forEach((row) => {
+            this.flatBox((b0 + b1) / 2, (row.y0 + row.y1) / 2, b1 - b0, row.y1 - row.y0, 0x54d8e8, {
+                fillColor: 0x05080c, fillOpacity: 0.32, opacity: 0.16, z: 0.1
+            });
+            const lines = [];
+            row.groups.forEach((parts, gi) => {
+                const left = row.lines - lines.length - (row.groups.length - gi - 1);
+                if (left > 0) lines.push(...this.wrapParts(parts, chars, left, row.sep));
+            });
+            const top = (row.y0 + row.y1) / 2 + (lines.length - 1) * pitch / 2;
+            lines.forEach((line, i) => this.leftLabel(line, i ? '#c8ccd4' : '#dffcff', font, b0 + 0.08, top - i * pitch));
         });
+    }
+
+    updateBindingIrqLabels(devices) {
+        devices.forEach((device) => {
+            const slot = this.bindingIrqLabels[`${device.bus}:${device.id}`];
+            if (!slot) return;
+            const text = this.bindingIrqText(device);
+            if (text === slot.text) return;
+            if (slot.sprite) {
+                this.disposeObjects([slot.sprite]);
+                this.bindingNodes = this.bindingNodes.filter((obj) => obj !== slot.sprite);
+                slot.sprite = null;
+            }
+            slot.text = text;
+            if (!text) return;
+            const fit = this.fitText(text, slot.width - 0.04, [18, 16]);
+            slot.sprite = this.textLabel(fit.text, '#7fd8ff', fit.font, slot.x, BINDING_Y.irq, this.bindingNodes, slot.z);
+        });
+    }
+
+    formatBytes(n) {
+        const units = ['B', 'KiB', 'MiB', 'GiB'];
+        let v = Number(n) || 0;
+        let u = 0;
+        while (v >= 1024 && u < units.length - 1) {
+            v /= 1024;
+            u += 1;
+        }
+        return `${Number.isInteger(v) ? v : v.toFixed(1)} ${units[u]}`;
+    }
+
+    bindingRows(device) {
+        const fields = device.fields || [];
+        const candidates = device.candidates || [];
+        const bound = candidates.find((c) => c.state === 'bound');
+        const rows = [
+            ['bus', `${device.bus} · ${device.kind || ''}${device.xen_state ? ` · ${device.xen_state}` : ''}`],
+            ['modalias', device.modalias || 'none']
+        ];
+        if (fields.length > 1) rows.push(['ids', fields.map((f) => `${f.key} ${f.value}`).join(' · ')]);
+        if (device.driver) {
+            const module = device.module && device.module !== device.driver ? `${device.module}, ` : '';
+            rows.push(['driver', `${device.driver} (${module}${device.builtin ? 'built in' : 'module'})`]);
+        } else {
+            rows.push(['driver', STATUS_TEXT[device.status] || device.status]);
+        }
+        if (bound && Array.isArray(bound.demands) && fields.length > 1) {
+            const pins = fields.filter((_, i) => bound.demands[i]).map((f) => f.key);
+            const open = fields.filter((_, i) => !bound.demands[i]).map((f) => f.key);
+            rows.push(['socket', `pins ${pins.join(' ') || '-'} · open ${open.join(' ') || '-'}`]);
+        } else if (bound && !Array.isArray(bound.demands)) {
+            rows.push(['socket', 'ID table not published (built-in or matched by name)']);
+        }
+        if (candidates.length) {
+            rows.push(['fits', candidates.map((c) => `${c.module} ${c.state}`).join(' · ')]);
+        }
+        (device.irqs || []).forEach((irq) => {
+            const rate = typeof irq.per_sec === 'number' ? ` · ${irq.per_sec}/s` : '';
+            rows.push(['irq', `${irq.line} ${irq.chip || ''} ${irq.action}${rate}`]);
+        });
+        const res = (device.resources || []).map((r) => `${r.kind} ${this.formatBytes(r.size)}${r.prefetch ? ' pf' : ''}`);
+        if (res.length) rows.push(['resources', res.join(' · ')]);
+        if (device.dma_bits) rows.push(['dma mask', `${device.dma_bits}-bit`]);
+        (device.class_devices || []).forEach((cls) => {
+            const node = cls.class === 'net' ? 'no /dev node, reached by sockets' : `${CLASS_NODE[cls.class] || '/dev/'}${cls.name}`;
+            rows.push([`class ${cls.class}`, `${cls.name}${cls.dev ? ` ${cls.dev}` : ''} → ${node} · ${CLASS_OPS[cls.class] || ''}`]);
+        });
+        if (device.class_more) rows.push(['class', `+${device.class_more} more`]);
+        return rows;
+    }
+
+    formatBindingDetail(device) {
+        const rows = this.bindingRows(device);
+        const shown = rows.length > 10 ? rows.slice(0, 9) : rows;
+        const rest = rows.length - shown.length;
+        return `
+            <div style="color:#54d8e8; margin-bottom:6px;">DEVICE ↔ DRIVER :: ${this.escapeHtml(String(device.name || '').toUpperCase())}</div>
+            ${shown.map(([k, v]) => `<div><span style="color:#7fd8ff">${this.escapeHtml(k)}</span> ${this.escapeHtml(v)}</div>`).join('')}
+            ${rest ? `<div style="color:#6b7076">+${rest} rows${this.focusKey ? '' : ' · click to open'}</div>` : ''}
+        `;
+    }
+
+    pickBinding(event) {
+        if (!this.raycaster || !this.camera || !this.bindingPickNodes.length) return null;
+        if (!this.setPointerFromEvent(event)) return null;
+        this.raycaster.setFromCamera(this.mouse, this.camera);
+        const hits = this.raycaster.intersectObjects(this.bindingPickNodes, false);
+        const hit = hits.length ? hits[0].object.userData.binding : null;
+        return hit ? (this.bindingDevices.find((d) => d.bus === hit.bus && d.id === hit.id) || hit) : null;
     }
 
     fetchTelemetry() {
-        return fetch('/api/devices-realtime')
+        const focus = this.focusKey;
+        const url = focus ? `/api/devices-realtime?focus=${encodeURIComponent(focus)}` : '/api/devices-realtime';
+        return fetch(url)
             .then((res) => res.json())
             .then((data) => {
                 if (!data || data.error) {
                     throw new Error(data?.error || 'No devices data');
                 }
-                this.buildDeviceScene(data.devices || []);
-
+                this.lastBinding = data.binding || null;
+                this.lastDevices = data.devices || [];
+                if (focus && focus === this.focusKey) this.focusDetail = data.binding?.focus || null;
+                this.rebuild();
                 if (this.telemetryErrorNode) {
-                    const b = data.meta?.bus_counts || {};
-                    const c = data.meta?.category_counts || {};
-                    this.telemetryErrorNode.textContent =
-                        `devices:${data.meta?.count || 0} | buses pcie:${b.pcie || 0} usb:${b.usb || 0} virtual:${b.virtual || 0} net:${b.net || 0} | ` +
-                        `cat block:${c.block || 0} net:${c.net || 0} char:${c.char || 0} input:${c.input || 0} usb:${c.usb || 0}`;
-                }
-                if (this.deviceHudNode) {
-                    const b = data.meta?.bus_counts || {};
-                    const top = (data.devices || []).slice(0, 5)
-                        .map((d) => {
-                            const load = Math.round(Number(d.load_norm || 0) * 100);
-                            const mm = d.major != null && d.minor != null ? `${d.major}:${d.minor}` : 'hotplug';
-                            return `<div>${String(d.name || '?').slice(0, 13)} :: detect/${String(d.bus || 'bus').toUpperCase()} -> bind/${String(d.driver || 'driver-core').slice(0, 11)} -> node/<span style="color:#dbe7f4">${mm}</span> ${load}%</div>`;
-                        })
-                        .join('');
-                    window.setSafeHtml(this.deviceHudNode, `
-                        <div style="color:#dbe7f4; margin-bottom:6px;">SYSTEM ECHO RESULT</div>
-                        bus pcie:${b.pcie || 0} usb:${b.usb || 0} virtual:${b.virtual || 0} net:${b.net || 0}<br>
-                        <div style="margin-top:8px; color:#54d8e8;">ACTIVE DEVICE BLOCKS</div>
-                        ${top || '<div>waiting for active devices</div>'}
-                    `);
+                    this.telemetryErrorNode.textContent = data.binding?.available ? '' : 'driver binding unavailable: /sys/bus not readable';
                 }
             })
             .catch((err) => {
@@ -1221,19 +1833,8 @@ class DevicesBeltVisualization {
     }
 
     animate() {
-        if (!this.isActive) {
-            this.lastFrameTime = null;
-            return;
-        }
+        if (!this.isActive) return;
         this.animationId = requestAnimationFrame(() => this.animate());
-        if (!this.lastFrameTime) this.lastFrameTime = performance.now();
-        const now = performance.now();
-        const dt = Math.min(0.04, (now - this.lastFrameTime) / 1000);
-        this.lastFrameTime = now;
-
-        this.updateLinksAndPulses(dt);
-        this.updateGridFlicker(now);
-
         this.camera.position.x = 0;
         this.camera.position.z = 13.2;
         this.camera.lookAt(0, 0, 0);
@@ -1257,13 +1858,13 @@ class DevicesBeltVisualization {
             if (this.isActive) this.fetchTelemetry();
         }, 1500);
 
-        this.lastFrameTime = null;
         this.animate();
     }
 
     deactivate() {
         this.isActive = false;
         this.closeDrill();
+        this.setFocus(null);
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
             this.animationId = null;
@@ -1284,6 +1885,34 @@ class DevicesBeltVisualization {
         this.camera.aspect = window.innerWidth / window.innerHeight;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.createCoreLabel();
+        this.rebuild();
+        this.snapSprites();
+    }
+
+    rebuild() {
+        if (!this.lastBinding && !this.lastDevices.length) return;
+        this.buildBindingPuzzle(this.lastBinding);
+        this.buildDeviceScene(this.lastDevices);
+        this.snapSprites();
+    }
+
+    setFocus(key) {
+        this.focusKey = key;
+        this.focusDetail = null;
+        this.hoverTarget = null;
+        if (this.focusButton) this.focusButton.style.display = key ? 'block' : 'none';
+    }
+
+    enterFocus(device) {
+        this.setFocus(`${device.bus}:${device.id}`);
+        this.rebuild();
+        this.fetchTelemetry();
+    }
+
+    exitFocus() {
+        this.setFocus(null);
+        this.rebuild();
     }
 }
 

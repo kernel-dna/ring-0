@@ -4,6 +4,7 @@ from flask import current_app, request
 
 from kernel_ai.collectors import proc_fs as _proc_fs
 from kernel_ai.http.common import api_json
+from kernel_ai.services import device_binding as _device_binding_service
 from kernel_ai.services import devices as _devices_service
 from kernel_ai.services import network as _network_service
 from kernel_ai.services import system_view as _system_view_service
@@ -68,14 +69,20 @@ def network_stack_realtime():
 
 
 def devices_realtime():
-    return api_json(
-        lambda: _devices_service.get_devices_realtime(
+    def _payload():
+        out = _devices_service.get_devices_realtime(
             devices_prev=get_state_container(current_app).devices_prev,
             read_diskstats_fn=_proc_fs.read_diskstats,
             read_interrupt_lines_fn=_proc_fs.read_interrupt_lines,
             read_tty_irq_total_fn=_proc_fs.read_tty_irq_total,
         )
-    )
+        out["binding"] = _device_binding_service.get_device_binding()
+        focus = request.args.get("focus")
+        if focus:
+            out["binding"]["focus"] = _device_binding_service.get_device_focus(focus)
+        return out
+
+    return api_json(_payload)
 
 
 def filesystem_blocks():

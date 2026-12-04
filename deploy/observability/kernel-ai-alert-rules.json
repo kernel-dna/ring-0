@@ -1,0 +1,294 @@
+[
+  {
+    "uid": "kernel-ai-host-missing",
+    "title": "Kernel AI · host telemetry missing",
+    "ruleGroup": "Kernel AI production",
+    "folderUID": "kernel-ai-observability",
+    "condition": "C",
+    "for": "2m",
+    "noDataState": "Alerting",
+    "execErrState": "Alerting",
+    "annotations": {
+      "description": "No host metrics have arrived from production for at least two minutes.",
+      "summary": "Kernel AI production host may be unavailable"
+    },
+    "labels": {
+      "environment": "production",
+      "service": "kernel-ai",
+      "severity": "critical"
+    },
+    "isPaused": false,
+    "data": [
+      {
+        "refId": "A",
+        "queryType": "",
+        "relativeTimeRange": {"from": 300, "to": 0},
+        "datasourceUid": "grafanacloud-prom",
+        "model": {
+          "editorMode": "code",
+          "expr": "up{job=\"integrations/unix\",instance=\"ip-172-31-25-131\"}",
+          "instant": true,
+          "intervalMs": 1000,
+          "legendFormat": "__auto",
+          "maxDataPoints": 43200,
+          "range": false,
+          "refId": "A"
+        }
+      },
+      {
+        "refId": "B",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "A",
+          "reducer": "last",
+          "refId": "B",
+          "type": "reduce"
+        }
+      },
+      {
+        "refId": "C",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [
+            {
+              "evaluator": {"params": [1], "type": "lt"},
+              "operator": {"type": "and"},
+              "query": {"params": ["C"]},
+              "reducer": {"params": [], "type": "last"},
+              "type": "query"
+            }
+          ],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "B",
+          "refId": "C",
+          "type": "threshold"
+        }
+      }
+    ]
+  },
+  {
+    "uid": "kernel-ai-cpu-steal",
+    "title": "Kernel AI · CPU steal above 15%",
+    "ruleGroup": "Kernel AI production",
+    "folderUID": "kernel-ai-observability",
+    "condition": "C",
+    "for": "5m",
+    "noDataState": "NoData",
+    "execErrState": "Error",
+    "annotations": {
+      "description": "The hypervisor withheld more than 15% of the instance CPU for five minutes.",
+      "summary": "Production EC2 is losing CPU time to steal"
+    },
+    "labels": {
+      "environment": "production",
+      "service": "kernel-ai",
+      "severity": "critical"
+    },
+    "isPaused": false,
+    "data": [
+      {
+        "refId": "A",
+        "queryType": "",
+        "relativeTimeRange": {"from": 600, "to": 0},
+        "datasourceUid": "grafanacloud-prom",
+        "model": {
+          "editorMode": "code",
+          "expr": "100 * avg(rate(node_cpu_seconds_total{instance=\"ip-172-31-25-131\",mode=\"steal\"}[5m]))",
+          "instant": true,
+          "intervalMs": 1000,
+          "legendFormat": "__auto",
+          "maxDataPoints": 43200,
+          "range": false,
+          "refId": "A"
+        }
+      },
+      {
+        "refId": "B",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "A",
+          "reducer": "last",
+          "refId": "B",
+          "type": "reduce"
+        }
+      },
+      {
+        "refId": "C",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [
+            {
+              "evaluator": {"params": [15], "type": "gt"},
+              "operator": {"type": "and"},
+              "query": {"params": ["C"]},
+              "reducer": {"params": [], "type": "last"},
+              "type": "query"
+            }
+          ],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "B",
+          "refId": "C",
+          "type": "threshold"
+        }
+      }
+    ]
+  },
+  {
+    "uid": "kernel-ai-load",
+    "title": "Kernel AI · load above two",
+    "ruleGroup": "Kernel AI production",
+    "folderUID": "kernel-ai-observability",
+    "condition": "C",
+    "for": "10m",
+    "noDataState": "NoData",
+    "execErrState": "Error",
+    "annotations": {
+      "description": "One-minute load remained above 2 on the one-vCPU production host.",
+      "summary": "Production run queue is persistently overloaded"
+    },
+    "labels": {
+      "environment": "production",
+      "service": "kernel-ai",
+      "severity": "warning"
+    },
+    "isPaused": false,
+    "data": [
+      {
+        "refId": "A",
+        "queryType": "",
+        "relativeTimeRange": {"from": 900, "to": 0},
+        "datasourceUid": "grafanacloud-prom",
+        "model": {
+          "editorMode": "code",
+          "expr": "node_load1{instance=\"ip-172-31-25-131\"}",
+          "instant": true,
+          "intervalMs": 1000,
+          "legendFormat": "__auto",
+          "maxDataPoints": 43200,
+          "range": false,
+          "refId": "A"
+        }
+      },
+      {
+        "refId": "B",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "A",
+          "reducer": "last",
+          "refId": "B",
+          "type": "reduce"
+        }
+      },
+      {
+        "refId": "C",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [
+            {
+              "evaluator": {"params": [2], "type": "gt"},
+              "operator": {"type": "and"},
+              "query": {"params": ["C"]},
+              "reducer": {"params": [], "type": "last"},
+              "type": "query"
+            }
+          ],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "B",
+          "refId": "C",
+          "type": "threshold"
+        }
+      }
+    ]
+  },
+  {
+    "uid": "kernel-ai-api-latency",
+    "title": "Kernel AI · API p95 above three seconds",
+    "ruleGroup": "Kernel AI production",
+    "folderUID": "kernel-ai-observability",
+    "condition": "C",
+    "for": "5m",
+    "noDataState": "NoData",
+    "execErrState": "Error",
+    "annotations": {
+      "description": "The five-minute p95 for backend requests exceeded three seconds.",
+      "summary": "Production API is degraded"
+    },
+    "labels": {
+      "environment": "production",
+      "service": "kernel-ai",
+      "severity": "warning"
+    },
+    "isPaused": false,
+    "data": [
+      {
+        "refId": "A",
+        "queryType": "",
+        "relativeTimeRange": {"from": 600, "to": 0},
+        "datasourceUid": "grafanacloud-prom",
+        "model": {
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"integrations/kernel-ai-app\"}[5m])))",
+          "instant": true,
+          "intervalMs": 1000,
+          "legendFormat": "__auto",
+          "maxDataPoints": 43200,
+          "range": false,
+          "refId": "A"
+        }
+      },
+      {
+        "refId": "B",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "A",
+          "reducer": "last",
+          "refId": "B",
+          "type": "reduce"
+        }
+      },
+      {
+        "refId": "C",
+        "queryType": "",
+        "relativeTimeRange": {"from": 0, "to": 0},
+        "datasourceUid": "__expr__",
+        "model": {
+          "conditions": [
+            {
+              "evaluator": {"params": [3], "type": "gt"},
+              "operator": {"type": "and"},
+              "query": {"params": ["C"]},
+              "reducer": {"params": [], "type": "last"},
+              "type": "query"
+            }
+          ],
+          "datasource": {"type": "__expr__", "uid": "__expr__"},
+          "expression": "B",
+          "refId": "C",
+          "type": "threshold"
+        }
+      }
+    ]
+  }
+]

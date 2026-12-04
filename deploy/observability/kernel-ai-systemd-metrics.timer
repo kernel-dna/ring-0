@@ -1,0 +1,12 @@
+[Unit]
+Description=Collect per-service cgroup resource metrics every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+RandomizedDelaySec=1s
+Unit=kernel-ai-systemd-metrics.service
+
+[Install]
+WantedBy=timers.target

@@ -11,6 +11,16 @@
   "plugins": [
     "security"
   ],
+  "ignorePatterns": [
+    "static/vendor/",
+    "static/dist/"
+  ],
+  "overrides": [
+    {
+      "files": ["static/src/**/*.js"],
+      "parserOptions": { "sourceType": "module" }
+    }
+  ],
   "rules": {
     "security/detect-eval-with-expression": "error",
     "security/detect-object-injection": "warn",

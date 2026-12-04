@@ -1,0 +1,43 @@
+{
+  "rule_id": "kernel-ai-ml-feed-stopped",
+  "name": "Host telemetry: ML syscall feed stopped",
+  "description": "The ML feed watchdog reported that the syscall sequence feed is broken. Stage 4 (STIDE) and Stage 8 (Markov) are the only stages that detect intrusions from syscall ordering, and both score nothing when this feed is down. It died on PROD for 23 days without a single failed unit: the collector was left disabled after a CPU rollback, and /run/kernel-ai was reset to root:root 0755 by nine collectors declaring RuntimeDirectory=kernel-ai, so the www-data worker could not bind its socket. An attacker who wanted the sequence stages blind would arrange either state on purpose.",
+  "type": "query",
+  "language": "kuery",
+  "query": "event.dataset:\"system.syslog\" and process.name:\"ml-feed-watchdog\"",
+  "index": ["filebeat-*"],
+  "severity": "medium",
+  "risk_score": 47,
+  "interval": "10m",
+  "from": "now-20m",
+  "enabled": true,
+  "tags": ["kernel-ai", "host", "telemetry-health", "ring-0.sh"],
+  "false_positives": [
+    "A deliberate restart of the sensor or the collector: the counter check tolerates a counter that went backwards, but a restart that straddles two watchdog runs can still produce one 'socket is missing' line."
+  ],
+  "note": "The message names the broken link. 'is inactive' means a unit is down — start it and check why it stopped. 'socket is missing' with the sensor unit active means the sensor is not publishing the security class, so check that --security-socket is still on its ExecStart. 'expected group www-data with group write' is the RuntimeDirectory conflict: run systemd-tmpfiles --create /etc/tmpfiles.d/kernel-ai.conf and confirm the nine runtime-dir.conf drop-ins are still in place. 'counter has been frozen' means the collector is connected to a socket that has gone quiet, which points at the sensor rather than the collector.",
+  "threat": [
+    {
+      "framework": "MITRE ATT&CK",
+      "tactic": {
+        "id": "TA0005",
+        "name": "Defense Evasion",
+        "reference": "https://attack.mitre.org/tactics/TA0005/"
+      },
+      "technique": [
+        {
+          "id": "T1562",
+          "name": "Impair Defenses",
+          "reference": "https://attack.mitre.org/techniques/T1562/",
+          "subtechnique": [
+            {
+              "id": "T1562.001",
+              "name": "Disable or Modify Tools",
+              "reference": "https://attack.mitre.org/techniques/T1562/001/"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

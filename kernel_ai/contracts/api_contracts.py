@@ -148,6 +148,16 @@ def validate_security_realtime_response(payload: Any) -> None:
     _expect_key(data, "security_tools", dict, "security_realtime")
     _expect_key(data, "security_core", dict, "security_realtime")
     _expect_key(data, "meta", dict, "security_realtime")
+    _expect_key(data["security_tools"], "audit_denials", dict, "security_realtime.security_tools")
+    _expect_key(data["security_tools"]["audit_denials"], "available", bool, "security_realtime.security_tools.audit_denials")
+    _expect_key(data["security_tools"], "kernel_hardening", dict, "security_realtime.security_tools")
+    for group in ("integrity", "sysctl", "cpu"):
+        _expect_key(data["security_tools"]["kernel_hardening"], group, list, "security_realtime.security_tools.kernel_hardening")
+    _expect_key(data["security_tools"]["kernel_hardening"], "kconfig", dict, "security_realtime.security_tools.kernel_hardening")
+    _expect_key(data["security_tools"], "host_hardening", dict, "security_realtime.security_tools")
+    for group in ("patch", "ssh", "mounts", "firewall"):
+        _expect_key(data["security_tools"]["host_hardening"], group, list, "security_realtime.security_tools.host_hardening")
+    _expect_key(data["security_core"], "confinement", dict, "security_realtime.security_core")
 
 
 def validate_filesystem_blocks_response(payload: Any) -> None:

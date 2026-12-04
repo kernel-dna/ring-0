@@ -1,0 +1,21 @@
+[Unit]
+Description=Export per-service cgroup resource metrics for Grafana
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/kernel-ai/export-systemd-cgroup-metrics
+User=root
+Group=root
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/kernel-ai/node-exporter-textfile
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true

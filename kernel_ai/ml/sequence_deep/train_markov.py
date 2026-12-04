@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import Counter
 from pathlib import Path
 
 import joblib
@@ -79,6 +80,69 @@ def load_corpus_synthetic(*, repeats: int = 40) -> list[list[str]]:
     for _ in range(max(1, repeats)):
         sequences.extend(seq[:] for seq in _SYNTHETIC_NORMAL)
     return sequences
+
+
+def train_markov_from_dataset(
+    root: str,
+    days: list[str] | None,
+    out_path: str,
+    *,
+    context: str | None,
+    ctx_prior: float = 20.0,
+    exclude: str | None = None,
+    tokens: str = "name",
+) -> dict:
+    """Fit Stage 8 on a frozen normal dataset (kernel-ai-normal-recorder days).
+
+    Transitions are taken per pid in arrival order — the same stream the worker
+    reconstructs from its per-pid windows — so training and scoring see the
+    same alphabet and the same adjacency. ``context`` ("comm" or "unit", see
+    :mod:`kernel_ai.ml.replay`) keys each transition by the process as well.
+    ``exclude`` is an alerts file from ``exclusions fetch``: events inside its
+    windows are not learned as normal. ``tokens`` is the alphabet (``replay.TOKENS``);
+    the worker reads bare names, so only a "name" artifact belongs on a host.
+    """
+    from kernel_ai.ml.exclusions import WindowIndex
+    from kernel_ai.ml.replay import iter_dataset_events
+
+    index = WindowIndex.from_alerts(exclude) if exclude else None
+    excluded: Counter = Counter()
+    markov = MarkovScorer(
+        order=1,
+        ctx_prior=ctx_prior,
+        meta={"stage": 8, "source": f"normal-dataset:{','.join(days or ['all'])}",
+              "context": context, "excluded_windows": len(index) if index else 0,
+              **({"tokens": tokens} if tokens != "name" else {})},
+    )
+    encoder = SequenceEncoder()
+    last: dict[int, str] = {}
+    seen: set[str] = set()
+    events = 0
+    for ev in iter_dataset_events(root, days, context=context or "comm", exclude=index,
+                                  on_excluded=lambda w, *_: excluded.update(w.labels[:1]),
+                                  tokens=tokens):
+        events += 1
+        if ev.syscall not in seen:
+            seen.add(ev.syscall)
+            encoder.fit([ev.syscall])
+        prev = last.get(ev.pid)
+        last[ev.pid] = ev.syscall
+        if prev is not None:
+            markov.observe_pair(prev, ev.syscall, ev.context if context else None)
+    if markov._total < 50:
+        raise SystemExit(f"Not enough transitions in {root} {days}: {markov._total}")
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    joblib.dump({"encoder": encoder.state_dict(), "markov": markov.state_dict()}, out_path)
+    return {
+        "source": markov.meta["source"],
+        "events": events,
+        "excluded_events": sum(excluded.values()),
+        "excluded_by_label": dict(excluded.most_common(10)),
+        "n_transitions": markov._total,
+        "states": len(markov._counts),
+        "contexts": len(markov._ctx_counts),
+        "path": out_path,
+    }
 
 
 def _count_transitions(sequences: list[tuple[list[str], int]]) -> int:
