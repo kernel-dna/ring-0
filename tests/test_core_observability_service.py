@@ -35,3 +35,29 @@ def test_io_pulse_reports_context_switches_per_second(monkeypatch):
 
     assert svc.get_io_pulse()["ctxt_per_sec"] == 0
     assert svc.get_io_pulse()["ctxt_per_sec"] == 120
+
+
+def test_io_pulse_reports_loadavg_sources(monkeypatch):
+    monkeypatch.setattr(svc.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(svc.time, "time", lambda: 50.0)
+    monkeypatch.setattr(svc, "_read_vmstat", lambda: {})
+    monkeypatch.setattr(svc, "_read_intr_total", lambda: 0)
+    monkeypatch.setattr(svc, "_read_ctxt_total", lambda: 0)
+    monkeypatch.setattr(svc, "_read_loadavg", lambda: (3, [1.25, 0.8, 0.4]))
+    monkeypatch.setattr(svc, "_read_stat_procs", lambda: (2, 1))
+    monkeypatch.setattr(svc.psutil, "disk_io_counters", lambda: None)
+    monkeypatch.setattr(svc.psutil, "net_io_counters", lambda: None)
+    monkeypatch.setattr(svc.psutil, "cpu_count", lambda: 4)
+    monkeypatch.setattr(
+        svc,
+        "_IO_PULSE_PREV",
+        {"ts": None, "vmstat": {}, "disk": None, "net": None, "intr": None, "ctxt": None},
+    )
+
+    first = svc.get_io_pulse()
+    assert first["load1"] == 1.25
+    assert first["load5"] == 0.8
+    assert first["load15"] == 0.4
+    assert first["procs_running"] == 2
+    assert first["procs_blocked"] == 1
+    assert first["cpu_count"] == 4

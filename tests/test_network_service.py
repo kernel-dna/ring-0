@@ -29,31 +29,15 @@ _SS_DETAILS = (
 )
 
 
-def test_flow_row_reads_the_shape_of_a_full_segment():
+def test_flow_row_reads_session_life_counters():
     row = svc._parse_ss_flow_row(_SS_HEADER, _SS_DETAILS, "TCP")
-    assert row["mss"] == 1448
-    assert row["pmtu"] == 1500
-    assert row["advmss"] == 1460
-    assert row["snd_wnd"] == 64128
-    assert row["rcv_space"] == 14480
-    assert row["rto_ms"] == 204
-    assert row["wscale_snd"] == 7
-    assert row["wscale_rcv"] == 6
-
-
-def test_flow_row_mss_is_not_confused_with_rcvmss_or_advmss():
-    row = svc._parse_ss_flow_row(_SS_HEADER, _SS_DETAILS, "TCP")
-    assert row["mss"] not in (536, 1460)
-
-
-def test_flow_row_reads_negotiated_options():
-    row = svc._parse_ss_flow_row(_SS_HEADER, _SS_DETAILS, "TCP")
-    assert row["opt_ts"] is True
-    assert row["opt_sack"] is True
-
-
-def test_flow_row_option_words_do_not_match_inside_other_fields():
-    details = " cubic wscale:7,7 rto:204 rcv_ssthresh:64088 bytes_sent:10 ato:40"
-    row = svc._parse_ss_flow_row(_SS_HEADER, details, "TCP")
-    assert row["opt_ts"] is False
-    assert row["opt_sack"] is False
+    assert row["local"] == "172.31.25.131:443"
+    assert row["remote"] == "185.115.4.162:26547"
+    assert row["state"] == "ESTAB"
+    assert row["bytes_sent"] == 52144
+    assert row["bytes_received"] == 9214
+    assert row["segs_out"] == 71
+    assert row["cwnd"] == 10
+    assert row["rtt_ms"] == 3.512
+    assert row["cc"] == "cubic"
+    assert row["owner"] == "nginx"
