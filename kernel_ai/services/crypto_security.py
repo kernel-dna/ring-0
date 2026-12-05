@@ -20,8 +20,11 @@ __all__ = [
     "parse_proc_crypto_entries",
     "read_cpu_crypto_flags",
     "read_kernel_crypto_ops",
+    "read_kernel_crypto_sample",
+    "resolve_sample_drivers",
     "collect_algorithm_competition",
     "collect_kernel_crypto_clients",
+    "build_kprobe_crypto_view",
     "collect_sync_async_queue",
     "collect_hw_offload_status",
     "collect_algorithm_requesters",
@@ -42,8 +45,11 @@ infer_tls_terminator = _helpers.infer_tls_terminator
 parse_proc_crypto_entries = _helpers.parse_proc_crypto_entries
 read_cpu_crypto_flags = _helpers.read_cpu_crypto_flags
 read_kernel_crypto_ops = _helpers.read_kernel_crypto_ops
+read_kernel_crypto_sample = _helpers.read_kernel_crypto_sample
+resolve_sample_drivers = _helpers.resolve_sample_drivers
 collect_algorithm_competition = _helpers.collect_algorithm_competition
 collect_kernel_crypto_clients = _helpers.collect_kernel_crypto_clients
+build_kprobe_crypto_view = _helpers.build_kprobe_crypto_view
 collect_sync_async_queue = _helpers.collect_sync_async_queue
 collect_hw_offload_status = _helpers.collect_hw_offload_status
 collect_algorithm_requesters = _helpers.collect_algorithm_requesters
@@ -80,7 +86,10 @@ def collect_crypto_realtime(crypto_prev, entropy_prev=None, callbacks=None):
         "parse_proc_crypto_entries": parse_proc_crypto_entries,
         "read_cpu_crypto_flags": read_cpu_crypto_flags,
         "read_kernel_crypto_ops": read_kernel_crypto_ops,
+        "read_kernel_crypto_sample": read_kernel_crypto_sample,
+        "resolve_sample_drivers": resolve_sample_drivers,
         "collect_kernel_crypto_clients": collect_kernel_crypto_clients,
+        "build_kprobe_crypto_view": build_kprobe_crypto_view,
         "collect_hw_offload_status": collect_hw_offload_status,
         "collect_sync_async_queue": collect_sync_async_queue,
         "collect_algorithm_requesters": collect_algorithm_requesters,

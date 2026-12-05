@@ -8,6 +8,9 @@ Type=simple
 DynamicUser=yes
 Environment=CRYPTO_EXERCISER_INTERVAL=0.5
 Environment=CRYPTO_EXERCISER_BURST=6
+Environment=CRYPTO_SAMPLE_OUT=/run/kernel-ai-crypto/sample.json
+RuntimeDirectory=kernel-ai-crypto
+RuntimeDirectoryMode=0755
 ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/crypto_exerciser.py
 Restart=always
 RestartSec=5
