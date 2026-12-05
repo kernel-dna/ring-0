@@ -41,6 +41,117 @@ def read_kernel_crypto_ops(path=None, max_age_s=KERNEL_OPS_MAX_AGE_S):
     return data
 
 
+KERNEL_SAMPLE_PATH = os.environ.get("CRYPTO_SAMPLE_PATH", "/run/kernel-ai-crypto/sample.json")
+KERNEL_SAMPLE_MAX_AGE_S = 10.0
+SAMPLE_ALGS = {"cbc(aes)": "skcipher", "xts(aes)": "skcipher", "gcm(aes)": "aead", "sha256": "hash", "sha512": "hash"}
+SAMPLE_HEX_LIMITS = {"key": 64, "iv": 32, "aad": 64, "in": 128, "out": 128, "tag": 32}
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def _sample_hex(value, limit):
+    text = value if isinstance(value, str) else ""
+    if not text or len(text) > limit or len(text) % 2 or not set(text) <= _HEX_DIGITS:
+        return None
+    return text
+
+
+def _sample_num(value, kind=int):
+    try:
+        return kind(value)
+    except (TypeError, ValueError):
+        return kind(0)
+
+
+def read_kernel_crypto_sample(path=None, max_age_s=KERNEL_SAMPLE_MAX_AGE_S):
+    """Read the last cycle the AF_ALG exerciser pushed through the kernel.
+
+    Each op carries the head of the exerciser's random input and the head of what
+    the kernel returned, plus the exerciser's fixed test key/IV. Only known
+    algorithms and bounded hex fields pass through.
+    """
+    sample_path = path or KERNEL_SAMPLE_PATH
+    try:
+        age = max(0.0, time.time() - os.path.getmtime(sample_path))
+    except OSError:
+        return {"available": False, "reason": "no-exerciser"}
+    if age > max_age_s:
+        return {"available": False, "reason": "stale", "age_s": round(age, 1)}
+    try:
+        with open(sample_path, "r", encoding="utf-8", errors="ignore") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {"available": False, "reason": "unreadable"}
+    if not isinstance(data, dict) or not isinstance(data.get("ops"), list):
+        return {"available": False, "reason": "malformed"}
+
+    ops = []
+    for raw in data["ops"][:8]:
+        if not isinstance(raw, dict) or raw.get("alg") not in SAMPLE_ALGS:
+            continue
+        op = {"alg": raw["alg"], "type": SAMPLE_ALGS[raw["alg"]], "bytes": max(0, _sample_num(raw.get("bytes")))}
+        for field, limit in SAMPLE_HEX_LIMITS.items():
+            if field in raw:
+                op[field] = _sample_hex(raw[field], limit)
+        if any(v is None for v in op.values()) or "in" not in op or "out" not in op:
+            continue
+        if op["type"] == "hash":
+            op["userspace_match"] = raw.get("userspace_match") is True
+        ops.append(op)
+    if not ops:
+        return {"available": False, "reason": "malformed"}
+
+    return {
+        "available": True,
+        "age_s": round(age, 1),
+        "seq": max(0, _sample_num(data.get("seq"))),
+        "pid": max(0, _sample_num(data.get("pid"))),
+        "interval_s": max(0.0, _sample_num(data.get("interval_s"), float)),
+        "burst": max(0, _sample_num(data.get("burst"))),
+        "ops": ops,
+    }
+
+
+def resolve_sample_drivers(sample, proc_crypto_entries, kernel_by_driver):
+    """Name the driver the kernel picks for each sampled alg and its observed kprobe rate.
+
+    AF_ALG allocates the highest-priority non-internal implementation of the
+    requested name; the kprobe collector may see the inner ``__`` helper driver.
+    """
+    if not sample.get("available"):
+        return sample
+    type_ok = {"skcipher": {"skcipher"}, "aead": {"aead"}, "hash": {"shash", "ahash"}}
+
+    def _norm(name):
+        return str(name or "").lower().replace("cryptd(", "").replace(")", "").strip().lstrip("_")
+
+    for op in sample["ops"]:
+        best = None
+        for entry in proc_crypto_entries or []:
+            if not isinstance(entry, dict) or entry.get("name") != op["alg"]:
+                continue
+            if entry.get("internal") == "yes" or entry.get("type") not in type_ok[op["type"]]:
+                continue
+            prio = _sample_num(entry.get("priority"))
+            if best is None or prio > best[0]:
+                best = (prio, str(entry.get("driver") or ""), str(entry.get("module") or ""))
+        op["driver"] = best[1] if best else None
+        op["driver_priority"] = best[0] if best else None
+        op["driver_module"] = best[2] if best else None
+        op["observed"] = None
+        want = _norm(op["driver"])
+        for row in kernel_by_driver or []:
+            if want and _norm(row.get("driver")) == want:
+                op["observed"] = {
+                    "driver": str(row.get("driver") or ""),
+                    "op": str(row.get("op") or ""),
+                    "ops_per_sec": row.get("ops_per_sec"),
+                    "avg_lat_us": row.get("avg_lat_us"),
+                    "mb_per_sec": row.get("mb_per_sec"),
+                }
+                break
+    return sample
+
+
 def _read_text(path):
     try:
         return Path(path).read_text(encoding="utf-8", errors="ignore")
@@ -253,6 +364,97 @@ def collect_kernel_crypto_clients(items):
         status = "active" if flows > 0 else "idle"
         results.append({"name": name, "status": status, "active_flows": int(flows)})
     return results
+
+
+KPROBE_CONSUMERS = ("kTLS", "AF_ALG", "WireGuard", "IPsec/XFRM", "dm-crypt", "fscrypt", "ext4", "jbd2")
+_KPROBE_HIDDEN = {"unattributed", "other"}
+# protected zone id -> kprobe consumers whose calls prove the zone is in use
+KPROBE_ZONE_CONSUMERS = {
+    "tls": ("kTLS",),
+    "block": ("dm-crypt", "dm-integrity", "dm-verity"),
+    "ipsec": ("IPsec/XFRM",),
+    "fscrypt": ("fscrypt", "fs-verity"),
+    "keyring": ("keys",),
+    "module_sig": ("module signing",),
+    "ima_evm": ("IMA/EVM",),
+    "fs_csum": ("ext4", "jbd2", "btrfs", "f2fs"),
+}
+
+
+def build_kprobe_crypto_view(kernel_ops, wireguard_ifaces=None, tls_sessions=0):
+    """Per-consumer view of real Crypto API calls from a version-2 kprobe snapshot.
+
+    Returns None when the collector does not attribute calls to consumers, so the
+    caller keeps its process-based estimates.
+    """
+    ops = kernel_ops if isinstance(kernel_ops, dict) else {}
+    by_consumer = ops.get("by_consumer")
+    if not ops.get("available") or not isinstance(by_consumer, dict):
+        return None
+    seen = ops.get("consumers_seen") if isinstance(ops.get("consumers_seen"), dict) else {}
+    if wireguard_ifaces is None:
+        wireguard_ifaces = _detect_wireguard_interfaces()
+
+    def _rate(name):
+        row = by_consumer.get(name) if isinstance(by_consumer.get(name), dict) else {}
+        return float(row.get("ops_per_sec") or 0.0), row
+
+    names = list(KPROBE_CONSUMERS)
+    for name in list(by_consumer) + list(seen):
+        if name not in names and name not in _KPROBE_HIDDEN:
+            names.append(name)
+    clients = []
+    for name in names:
+        rate, row = _rate(name)
+        hist = seen.get(name) if isinstance(seen.get(name), dict) else {}
+        if rate > 0:
+            status = "active"
+        elif name == "WireGuard" and wireguard_ifaces:
+            # WireGuard calls lib/crypto directly, below the probed Crypto API.
+            status = "lib/crypto"
+        else:
+            status = "idle"
+        clients.append({
+            "name": name,
+            "status": status,
+            "active_flows": 0,
+            "ops_per_sec": round(rate, 1),
+            "mb_per_sec": float(row.get("mb_per_sec") or 0.0),
+            "apis": [str(a) for a in (row.get("apis") or [])][:4],
+            "total_ops": int(hist.get("total_ops") or 0),
+            "last_seen": hist.get("last_seen"),
+            "source": "kprobe",
+        })
+
+    total = float((ops.get("totals") or {}).get("ops_per_sec") or 0.0)
+    async_rate = _rate("cryptd")[0] + sum(
+        float(r.get("ops_per_sec") or 0.0)
+        for r in (ops.get("by_driver") or [])
+        if isinstance(r, dict) and str(r.get("driver") or "").startswith("cryptd(")
+    )
+    sync_async = {
+        "sync_ops_per_sec": round(max(total - async_rate, 0.0), 1),
+        "async_ops_per_sec": round(async_rate, 1),
+        "mode": "kprobe",
+    }
+
+    zones = {}
+    for zone_id, consumers in KPROBE_ZONE_CONSUMERS.items():
+        live = {c: _rate(c)[0] for c in consumers if _rate(c)[0] > 0}
+        rate = sum(live.values())
+        if rate > 0:
+            status = "active"
+        elif zone_id == "tls" and tls_sessions:
+            status = "userspace TLS"
+        else:
+            status = "idle"
+        zones[zone_id] = {
+            "active": rate > 0,
+            "status": status,
+            "strength": 0.9 if rate > 0 else 0.2,
+            "evidence": {"source": "kprobe", "ops_per_sec": round(rate, 1), "consumers": sorted(live)},
+        }
+    return {"clients": clients, "sync_async": sync_async, "zones": zones}
 
 
 def collect_sync_async_queue(items):

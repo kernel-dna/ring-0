@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from datetime import datetime
 
 from kernel_ai.logging_helpers import log_event
+
+
+def _endpoint_label(ip, port):
+    """Endpoint without the address: the payload is public, so peers show only as a scope."""
+    try:
+        addr = ipaddress.ip_address(str(ip).split("%", 1)[0])
+    except ValueError:
+        return f"?:{port}"
+    if addr.is_loopback or addr.is_unspecified:
+        return f"{addr}:{port}"
+    return f"{'lan' if addr.is_private else 'net'}:{port}"
 
 
 def collect_crypto_realtime(crypto_prev, callbacks=None, psutil_module=None, logger=None):
@@ -22,7 +34,10 @@ def collect_crypto_realtime(crypto_prev, callbacks=None, psutil_module=None, log
     parse_proc_crypto_entries_fn = callbacks.get("parse_proc_crypto_entries", lambda: [])
     read_cpu_crypto_flags_fn = callbacks.get("read_cpu_crypto_flags", lambda: {"detected": [], "display": [], "aes_ni": False, "source": "unavailable"})
     read_kernel_crypto_ops_fn = callbacks.get("read_kernel_crypto_ops", lambda: {"available": False})
+    read_kernel_crypto_sample_fn = callbacks.get("read_kernel_crypto_sample", lambda: {"available": False})
+    resolve_sample_drivers_fn = callbacks.get("resolve_sample_drivers", lambda sample, _entries, _rows: sample)
     collect_kernel_crypto_clients_fn = callbacks.get("collect_kernel_crypto_clients", lambda _items: [])
+    build_kprobe_crypto_view_fn = callbacks.get("build_kprobe_crypto_view", lambda _ops, **_kwargs: None)
     collect_hw_offload_status_fn = callbacks.get("collect_hw_offload_status", lambda _entries, _comps: [])
     collect_sync_async_queue_fn = callbacks.get("collect_sync_async_queue", lambda _items: {})
     collect_algorithm_requesters_fn = callbacks.get("collect_algorithm_requesters", lambda _items, _clients: {"aes": [], "sha": [], "chacha20": []})
@@ -116,7 +131,7 @@ def collect_crypto_realtime(crypto_prev, callbacks=None, psutil_module=None, log
             continue
 
         tls_terminator = infer_tls_terminator_fn(process_name, local_port, protocol, tls_listener_names)
-        endpoint = f"{remote_ip}:{remote_port}" if remote_ip else f"{local_ip}:{local_port}"
+        endpoint = _endpoint_label(remote_ip, remote_port) if remote_ip else _endpoint_label(local_ip, local_port)
 
         items.append(
             {
@@ -212,11 +227,31 @@ def collect_crypto_realtime(crypto_prev, callbacks=None, psutil_module=None, log
         "chacha20": collect_algorithm_competition_fn("chacha20"),
     }
     proc_crypto_entries = parse_proc_crypto_entries_fn()
-    kernel_clients = collect_kernel_crypto_clients_fn(items)
+    # --- Real kernel crypto operations (Tier 3, kprobe collector) ----------
+    # Read first: when the collector attributes calls to consumers, its view
+    # replaces the process-based client and queue estimates below.
+    kernel_ops = read_kernel_crypto_ops_fn() or {"available": False}
+    kprobe_view = build_kprobe_crypto_view_fn(
+        kernel_ops, tls_sessions=sum(1 for i in items if i.get("protocol") == "TLS")
+    )
+    kernel_clients = kprobe_view["clients"] if kprobe_view else collect_kernel_crypto_clients_fn(items)
     hw_offload = collect_hw_offload_status_fn(proc_crypto_entries, algorithm_competitions)
+    if kprobe_view:
+        # "active" means a driver of that engine ran in the last window, not that it
+        # would win the priority contest.
+        observed = " ".join(str(r.get("driver") or "").lower() for r in kernel_ops.get("by_driver") or [] if isinstance(r, dict))
+        engine_tokens = {
+            "AES-NI / CPU INSTR": ("aesni", "vaes"), "SIMD (AVX/NEON)": ("avx", "sse", "neon", "simd"),
+            "ARM CRYPTO EXT": ("-ce",), "QAT OFFLOAD": ("qat",), "VIRTIO-CRYPTO": ("virtio",),
+        }
+        for row in hw_offload:
+            if any(t in observed for t in engine_tokens.get(row.get("engine"), ())):
+                row["status"] = "active"
+            elif row.get("status") == "active":
+                row["status"] = "available"
     crypto_stage1 = {
         "kernel_clients": kernel_clients,
-        "sync_async": collect_sync_async_queue_fn(items),
+        "sync_async": kprobe_view["sync_async"] if kprobe_view else collect_sync_async_queue_fn(items),
         "hw_offload": hw_offload,
     }
     algorithm_requesters = collect_algorithm_requesters_fn(items, kernel_clients)
@@ -312,14 +347,28 @@ def collect_crypto_realtime(crypto_prev, callbacks=None, psutil_module=None, log
         ),
     ]
 
+    if kprobe_view:
+        for zone in protected_zones:
+            real = kprobe_view["zones"].get(zone["id"])
+            if real:
+                evidence = dict(real["evidence"])
+                if zone["id"] == "tls":
+                    evidence["sessions"] = zone["evidence"].get("sessions", 0)
+                zone.update(real, evidence=evidence)
+        fs_zone = kprobe_view["zones"].get("fs_csum")
+        if fs_zone:
+            protected_zones.append(_zone("fs_csum", "fs checksums", fs_zone["active"], fs_zone["status"],
+                                         fs_zone["evidence"], fs_zone["strength"]))
+
     # --- Real CPU crypto flags ---------------------------------------------
     cpu_flags = read_cpu_crypto_flags_fn() or {}
 
-    # --- Real kernel crypto operations (Tier 3, kprobe collector) ----------
-    kernel_ops = read_kernel_crypto_ops_fn() or {"available": False}
     kernel_ops_available = bool(kernel_ops.get("available"))
     kernel_totals = kernel_ops.get("totals") or {}
     kernel_by_driver = kernel_ops.get("by_driver") or []
+    kernel_sample = resolve_sample_drivers_fn(
+        read_kernel_crypto_sample_fn() or {"available": False}, proc_crypto_entries, kernel_by_driver
+    )
 
     # --- Selected kernel crypto algorithms (from /proc/crypto competition) --
     tls_sessions = sum(1 for i in items if i.get("protocol") == "TLS")
@@ -474,6 +523,7 @@ def collect_crypto_realtime(crypto_prev, callbacks=None, psutil_module=None, log
             "crypto_metrics": crypto_metrics,
             "active_algorithms": active_algorithms,
             "kernel_ops": kernel_ops,
+            "kernel_sample": kernel_sample,
             "event_log": event_log,
             "tls_sessions": sum(1 for i in items if i.get("protocol") == "TLS"),
             "active_flows": active_flows,
@@ -488,7 +538,7 @@ def collect_crypto_realtime(crypto_prev, callbacks=None, psutil_module=None, log
             "crypto_decision_pipeline": crypto_decision_pipelines.get("aes", {}),
             "crypto_decision_pipelines": crypto_decision_pipelines,
             "protected_zones": protected_zones,
-            "source": "live-heuristic-v2",
+            "source": "kprobe + flow heuristics" if kprobe_view else "live-heuristic-v2",
             "timestamp": datetime.utcnow().isoformat() + "Z",
         },
     }

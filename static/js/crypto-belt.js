@@ -3,6 +3,11 @@
 
 debugLog('🔐 crypto-belt.js v15: Script loading...');
 
+// Screen px kept free at the bottom of LIVE FLOW for the HTML telemetry line.
+const LIVE_FLOW_BOTTOM_RESERVE = 40;
+// LIVE FLOW height with the lane rows fully compressed: lanes to 470, then 360 of panels.
+const LIVE_FLOW_MIN_LAYOUT_H = 830;
+
 class CryptoSubsystemVisualization {
     constructor() {
         this.container = null;
@@ -46,6 +51,21 @@ class CryptoSubsystemVisualization {
         this.linearAnalysisRendered = false;
         this.lastLinearAnalysisRenderAt = 0;
         this.linearAnalysisMinRenderMs = 8000;
+        this.kernelBlock = null;
+        this.kernelBlockAlg = 'cbc(aes)';
+        this.kernelBlockHold = false;
+        this.kernelBlockStaleMs = 15000;
+        this.lastKernelSample = null;
+        this.lastKernelSampleId = null;
+        this.kernelSampleLog = [];
+        this.kernelHistory = [];
+        this.kernelHistoryMax = 60;
+        this.driverHistory = new Map();
+        this.consumerHistory = [];
+        this.lastKernelOpsTs = null;
+        this._aesLive = null;
+        this._aesHoldRects = [];
+        this._aesPointerHold = false;
     }
 
     init(containerId = 'crypto-belt-container') {
@@ -366,6 +386,27 @@ class CryptoSubsystemVisualization {
             this.viewToggleNode.style.left = 'auto';
             this.viewToggleNode.style.right = '170px';
             this.viewToggleNode.style.transform = 'none';
+        }
+        this.fitOverlayTitle();
+    }
+
+    fitOverlayTitle() {
+        const title = this.titleNode;
+        const toggle = this.viewToggleNode;
+        if (!title || !toggle || title.style.display === 'none') return;
+        const key = `${window.innerWidth}|${toggle.offsetWidth}|${title.textContent}`;
+        if (this._titleFitKey === key) return;
+        this._titleFitKey = key;
+        title.style.fontSize = '24px';
+        title.style.left = '50%';
+        title.style.transform = 'translateX(-50%)';
+        const limit = toggle.getBoundingClientRect().left - 14;
+        if (title.getBoundingClientRect().right <= limit) return;
+        // Narrow window: start right of the BACK TO MAIN button, then shrink until the toggle is clear.
+        title.style.left = '136px';
+        title.style.transform = 'none';
+        for (let size = 23; size >= 15 && title.getBoundingClientRect().right > limit; size -= 1) {
+            title.style.fontSize = `${size}px`;
         }
     }
 
@@ -747,7 +788,7 @@ class CryptoSubsystemVisualization {
             if (source.source === 'procfs') return '#8fdcff';
             return '#ffd58d';
         };
-        const chipW = Math.max(70, Math.floor((panelW - 24) / Math.max(1, shown.length)));
+        const chipW = Math.floor((panelW - 24) / Math.max(1, shown.length));
         shown.forEach((source, idx) => {
             const x = panelX + 12 + idx * chipW;
             const label = String(source.label || source.id || 'source');
@@ -758,14 +799,25 @@ class CryptoSubsystemVisualization {
                 .attr('r', 3)
                 .style('fill', color)
                 .style('opacity', source.active ? 0.95 : 0.45);
-            panel.append('text')
+            this.clampSvgText(panel.append('text')
                 .attr('x', x + 12)
                 .attr('y', panelY + 31)
                 .style('font-family', 'Share Tech Mono, monospace')
                 .style('font-size', '8px')
                 .style('fill', source.active ? '#c5d0df' : '#758399')
-                .text(`${label.slice(0, 12)}:${String(source.source || 'n/a')}`);
+                .text(`${label.slice(0, 12)}:${String(source.source || 'n/a')}`), chipW - 16);
         });
+    }
+
+    clampSvgText(sel, maxW) {
+        const node = sel.node();
+        if (!node || !node.getComputedTextLength || node.getComputedTextLength() <= maxW) return sel;
+        let s = sel.text();
+        while (s.length > 4 && node.getComputedTextLength() > maxW) {
+            s = s.slice(0, -2);
+            sel.text(`${s}…`);
+        }
+        return sel;
     }
 
     getCryptoLayout(width, height) {
@@ -780,13 +832,25 @@ class CryptoSubsystemVisualization {
             Math.floor(width * 0.38)
         );
         const middleColumnW = Math.max(340, rightColumnX - middleColumnX - 16);
-        const flowBottomY = 530;
-        const lowerRowY = Math.max(flowBottomY + 36, Math.floor(height * 0.57));
-        const lowerRowH = Math.max(232, Math.min(286, height - lowerRowY - 20));
+        // The left column stacks 360 px of panels; the lane rows give up height first.
+        const lowerNeed = 360;
+        const bottomReserve = LIVE_FLOW_BOTTOM_RESERVE * (this.liveViewScale || 1);
+        const lowerBottom = height - bottomReserve;
+        const flowTopY = 172;
+        const flowRowStep = Math.max(66, Math.min(93.33, (lowerBottom - lowerNeed - 36 - 64 - flowTopY) / 3));
+        const flowRowsY = [0, 1, 2, 3].map((i) => flowTopY + i * flowRowStep);
+        const endpointY = flowRowsY[3] + (flowRowStep >= 93 ? 80 : 64);
+        const flowBottomY = endpointY - 2;
+        const lowerRowY = Math.max(flowBottomY + 36, Math.min(Math.floor(height * 0.57), lowerBottom - lowerNeed));
+        const lowerRowH = Math.max(232, Math.min(286, lowerBottom - lowerRowY));
         const materialCardH = Math.max(162, Math.min(182, Math.floor(lowerRowH * 0.72)));
         const protectedZonesY = 128;
         const protectedZonesH = 168;
         const algoCompetitionY = protectedZonesY + protectedZonesH + 14;
+        // ALGORITHM COMPETITION lists up to 5 drivers (134 + 5 × 18); the decision
+        // pipeline starts below it even when the lane rows pull lowerRowY up.
+        const rightLowerY = Math.max(lowerRowY, algoCompetitionY + 224 + 12);
+        const rightLowerH = Math.max(200, Math.min(286, lowerBottom - rightLowerY));
         return {
             rightColumnX,
             rightColumnW,
@@ -794,8 +858,13 @@ class CryptoSubsystemVisualization {
             leftColumnW,
             middleColumnX,
             middleColumnW,
+            flowRowsY,
+            endpointY,
             lowerRowY,
             lowerRowH,
+            lowerBottom,
+            rightLowerY,
+            rightLowerH,
             protectedZonesY,
             protectedZonesH,
             algoCompetitionY,
@@ -839,17 +908,22 @@ class CryptoSubsystemVisualization {
             .style('font-family', 'Share Tech Mono, monospace')
             .style('font-size', '8px')
             .style('fill', '#8795aa')
-            .text('segmented shield: protected kernel paths');
+            .text(zones.some((z) => z?.evidence?.source === 'kprobe')
+                ? 'kprobe: zones with Crypto API calls now'
+                : 'segmented shield: protected kernel paths');
 
         const activeCount = zones.filter((z) => z.active).length;
         const weakCount = zones.filter((z) => !z.active || String(z.status || '').includes('weak')).length;
         panel.append('text')
-            .attr('x', panelX + panelW - 116)
+            .attr('x', panelX + panelW - 14)
             .attr('y', panelY + 22)
+            .attr('text-anchor', 'end')
             .style('font-family', 'Share Tech Mono, monospace')
             .style('font-size', '8px')
             .style('fill', '#9fb1c8')
-            .text(`protected ${activeCount} · weak ${weakCount}`);
+            .text(zones.some((z) => z?.evidence?.source === 'kprobe')
+                ? `in use ${activeCount} · idle ${zones.length - activeCount}`
+                : `protected ${activeCount} · weak ${weakCount}`);
 
         panel.append('circle')
             .attr('cx', cx)
@@ -901,24 +975,29 @@ class CryptoSubsystemVisualization {
             .style('fill', '#92a2b8')
             .text('CRYPTO SHIELD');
 
-        safeZones.slice(0, 5).forEach((zone, idx) => {
-            const rowY = panelY + 104 + idx * 12;
-            const color = colorFor(zone);
-            panel.append('rect')
-                .attr('x', panelX + 14)
-                .attr('y', rowY - 6)
-                .attr('width', 7)
-                .attr('height', 7)
-                .style('fill', color)
-                .style('opacity', zone.active ? 0.9 : 0.38);
-            panel.append('text')
-                .attr('x', panelX + 28)
-                .attr('y', rowY)
-                .style('font-family', 'Share Tech Mono, monospace')
-                .style('font-size', '9px')
-                .style('fill', zone.active ? '#cdd8e8' : '#78869a')
-                .text(`${String(zone.label || zone.id).slice(0, 28)} · ${String(zone.status || 'unknown').toUpperCase()}`);
-        });
+        safeZones
+            .map((zone, idx) => ({ zone, idx }))
+            .sort((a, b) => (Number(Boolean(b.zone.active)) - Number(Boolean(a.zone.active))) || (a.idx - b.idx))
+            .slice(0, 5)
+            .map(({ zone }) => zone)
+            .forEach((zone, idx) => {
+                const rowY = panelY + 104 + idx * 12;
+                const color = colorFor(zone);
+                panel.append('rect')
+                    .attr('x', panelX + 14)
+                    .attr('y', rowY - 6)
+                    .attr('width', 7)
+                    .attr('height', 7)
+                    .style('fill', color)
+                    .style('opacity', zone.active ? 0.9 : 0.38);
+                panel.append('text')
+                    .attr('x', panelX + 28)
+                    .attr('y', rowY)
+                    .style('font-family', 'Share Tech Mono, monospace')
+                    .style('font-size', '9px')
+                    .style('fill', zone.active ? '#cdd8e8' : '#78869a')
+                    .text(`${String(zone.label || zone.id).slice(0, 28)} · ${String(zone.status || 'unknown').toUpperCase()}`);
+            });
     }
 
     getCompetitionPayload(meta) {
@@ -986,7 +1065,7 @@ class CryptoSubsystemVisualization {
         const listRowStep = 18;
         const panelH = Math.max(
             196,
-            Math.min(layout.lowerRowY - panelY - 12, 118 + impls.length * listRowStep)
+            Math.min(layout.rightLowerY - panelY - 12, 134 + impls.length * listRowStep)
         );
 
         const panel = layer.append('g').attr('class', 'crypto-algo-competition');
@@ -1075,7 +1154,7 @@ class CryptoSubsystemVisualization {
             .style('fill', '#b3bece')
             .text('CRYPTO LOOKUP');
 
-        const baseY = stepsY + 42;
+        const baseY = stepsY + 50;
         if (!impls.length) {
             panel.append('text')
                 .attr('x', panelX + 14)
@@ -1103,18 +1182,19 @@ class CryptoSubsystemVisualization {
                 .style('stroke', isSelected ? 'rgba(114, 242, 173, 0.8)' : 'rgba(150, 162, 182, 0.28)')
                 .style('stroke-width', isSelected ? 1.2 : 0.8);
 
-            panel.append('text')
+            this.clampSvgText(panel.append('text')
                 .attr('x', panelX + 20)
                 .attr('y', y + 1)
                 .style('font-family', 'Share Tech Mono, monospace')
                 .style('font-size', '10px')
                 .style('fill', isSelected ? '#9effca' : '#c5cedb')
-                .text(`${name}  priority ${prio}`);
+                .text(`${name}  priority ${prio}`), panelW - 40 - (isSelected ? 66 : 0));
 
             if (isSelected) {
                 panel.append('text')
-                    .attr('x', panelX + panelW - 78)
+                    .attr('x', panelX + panelW - 20)
                     .attr('y', y + 1)
+                    .attr('text-anchor', 'end')
                     .style('font-family', 'Share Tech Mono, monospace')
                     .style('font-size', '9px')
                     .style('fill', '#9effca')
@@ -1134,8 +1214,8 @@ class CryptoSubsystemVisualization {
         const layout = this.getCryptoLayout(width, height);
         const panelX = layout.rightColumnX;
         const panelW = layout.rightColumnW;
-        const panelY = layout.lowerRowY;
-        const panelH = layout.lowerRowH;
+        const panelY = layout.rightLowerY;
+        const panelH = layout.rightLowerH;
 
         const panel = layer.append('g').attr('class', 'crypto-decision-pipeline');
         panel.append('rect')
@@ -1227,30 +1307,30 @@ class CryptoSubsystemVisualization {
         ];
 
         lines.forEach((line, idx) => {
-            panel.append('text')
+            this.clampSvgText(panel.append('text')
                 .attr('x', panelX + 14)
                 .attr('y', stepsBaseY + idx * lineStep)
                 .style('font-family', 'Share Tech Mono, monospace')
                 .style('font-size', '10px')
                 .style('fill', line.startsWith('selected') ? '#a4ffcf' : '#b8c3d4')
-                .text(line);
+                .text(line), panelW - 28);
         });
 
-        panel.append('text')
+        this.clampSvgText(panel.append('text')
             .attr('x', panelX + 14)
             .attr('y', panelY + panelH - 24)
             .style('font-family', 'Share Tech Mono, monospace')
             .style('font-size', '10px')
             .style('fill', fallbackActive ? '#ffb0b0' : '#95a6bc')
-            .text(`fallback: ${fallbackDriver} (${fallbackActive ? 'active' : 'not active'})`);
+            .text(`fallback: ${fallbackDriver} (${fallbackActive ? 'active' : 'not active'})`), panelW - 28);
 
-        panel.append('text')
+        this.clampSvgText(panel.append('text')
             .attr('x', panelX + 14)
             .attr('y', panelY + panelH - 10)
             .style('font-family', 'Share Tech Mono, monospace')
             .style('font-size', '9px')
             .style('fill', '#8393a8')
-            .text(`reason: ${String(pipeline.fallback_reason || 'not-triggered')}`);
+            .text(`reason: ${String(pipeline.fallback_reason || 'not-triggered')}`), panelW - 28);
     }
 
     getImplementationClass(implName) {
@@ -1446,13 +1526,13 @@ class CryptoSubsystemVisualization {
             }
         });
 
-        card.append('text')
+        this.clampSvgText(card.append('text')
             .attr('x', cloudX + 8)
             .attr('y', cardY + cardH - 14)
             .style('font-family', 'Share Tech Mono, monospace')
             .style('font-size', '8.5px')
             .style('fill', '#8f9eb3')
-            .text('dots = implementations, size = priority');
+            .text('dot = driver · size = priority'), cloudW - 12);
 
         if (this.selectedImplementationClassFilter) {
             card.append('text')
@@ -1472,7 +1552,7 @@ class CryptoSubsystemVisualization {
         const panelX = layout.middleColumnX;
         const panelW = layout.middleColumnW;
         const panelY = layout.lowerRowY + layout.materialCardH + 12;
-        const maxPanelH = Math.max(150, height - panelY - 18);
+        const maxPanelH = Math.max(150, layout.lowerBottom - panelY);
         const panelH = Math.max(150, Math.min(224, maxPanelH));
         const panel = layer.append('g').attr('class', 'crypto-entropy-cloud');
 
@@ -1524,7 +1604,7 @@ class CryptoSubsystemVisualization {
         const cloudY = panelY + 86;
         // Keep particle viewport compact so right-side source metrics fit comfortably.
         const cloudW = Math.max(150, panelW - 220);
-        const cloudH = Math.max(72, panelH - 104);
+        const cloudH = Math.max(48, panelH - 98);
         panel.append('rect')
             .attr('x', cloudX)
             .attr('y', cloudY)
@@ -1555,8 +1635,9 @@ class CryptoSubsystemVisualization {
 
         const keyRate = Number(entropy.key_birth_rate_est || 0);
         const keyNodes = Math.max(1, Math.min(5, Math.round(keyRate / 2.2)));
-        const keyBaseX = panelX + panelW - 112;
-        const srcY = panelY + panelH - 66;
+        const srcX = panelX + panelW - 162;
+        const keyBaseX = srcX;
+        const srcY = panelY + Math.max(80, panelH - 70);
         const keyBaseY = srcY - 28;
         panel.append('text')
             .attr('x', keyBaseX)
@@ -1567,8 +1648,8 @@ class CryptoSubsystemVisualization {
             .text(`key births/s est: ${keyRate.toFixed(2)}`);
 
         for (let i = 0; i < keyNodes; i += 1) {
-            const x = keyBaseX + (i % 3) * 20;
-            const y = keyBaseY + Math.floor(i / 3) * 18;
+            const x = keyBaseX + i * 16;
+            const y = keyBaseY;
             panel.append('rect')
                 .attr('x', x)
                 .attr('y', y)
@@ -1588,7 +1669,6 @@ class CryptoSubsystemVisualization {
             .style('stroke-width', 1)
             .style('stroke-opacity', 0.7);
 
-        const srcX = panelX + panelW - 162;
         const sourceBarX = srcX + 70;
         const sourceBarW = Math.max(64, Math.min(76, panelX + panelW - sourceBarX - 8));
         panel.append('text')
@@ -1630,8 +1710,8 @@ class CryptoSubsystemVisualization {
         });
 
         panel.append('text')
-            .attr('x', panelX + panelW - 10)
-            .attr('y', panelY + panelH - 8)
+            .attr('x', panelX + panelW - 12)
+            .attr('y', panelY + 22)
             .attr('text-anchor', 'end')
             .style('font-family', 'Share Tech Mono, monospace')
             .style('font-size', '8px')
@@ -1641,7 +1721,17 @@ class CryptoSubsystemVisualization {
 
     drawStage1Panels(layer, meta, width, height) {
         const stage = meta?.crypto_stage1 || {};
-        const clients = Array.isArray(stage.kernel_clients) ? stage.kernel_clients.slice(0, 6) : [];
+        const allClients = Array.isArray(stage.kernel_clients) ? stage.kernel_clients : [];
+        const kprobeClients = allClients.some((c) => c?.source === 'kprobe');
+        const statusRank = { active: 0, 'lib/crypto': 1 };
+        const clients = kprobeClients
+            ? allClients
+                .map((c, i) => ({ c, i }))
+                .sort((a, b) => ((statusRank[a.c.status] ?? 2) - (statusRank[b.c.status] ?? 2))
+                    || ((Number(b.c.ops_per_sec) || 0) - (Number(a.c.ops_per_sec) || 0)) || (a.i - b.i))
+                .map(({ c }) => c)
+                .slice(0, 8)
+            : allClients.slice(0, 6);
         const syncAsync = stage.sync_async || {};
         const offload = Array.isArray(stage.hw_offload) ? stage.hw_offload.slice(0, 5) : [];
 
@@ -1702,12 +1792,13 @@ class CryptoSubsystemVisualization {
             .text('ALL');
 
         clientsPanel.append('text')
-            .attr('x', baseX + panelW - 96)
-            .attr('y', baseY + 34)
+            .attr('x', baseX + panelW - 62)
+            .attr('y', baseY + 18)
+            .attr('text-anchor', 'end')
             .style('font-family', 'Share Tech Mono, monospace')
             .style('font-size', '8px')
             .style('fill', '#7f8ea4')
-            .text('multi-select');
+            .text(kprobeClients ? 'kprobe · calls/s' : 'estimate · multi-select');
 
         if (!clients.length) {
             clientsPanel.append('text')
@@ -1718,10 +1809,11 @@ class CryptoSubsystemVisualization {
                 .style('fill', '#95a4b7')
                 .text('No active clients');
         } else {
+            const rowStep = clients.length > 6 ? 12.5 : 16;
             clients.forEach((item, idx) => {
-                const y = baseY + 36 + idx * 16;
+                const y = baseY + 36 + idx * rowStep;
                 const status = String(item.status || 'idle').toLowerCase();
-                const dotColor = status === 'active' ? '#8effc8' : '#8f9caf';
+                const dotColor = status === 'active' ? '#8effc8' : (status === 'lib/crypto' ? '#a9b8c8' : '#5d6b7c');
                 const itemName = String(item.name || '');
                 const isActiveFilter = this.selectedClientFilters.has(itemName);
                 const row = clientsPanel.append('g')
@@ -1736,9 +1828,9 @@ class CryptoSubsystemVisualization {
                     });
                 row.append('rect')
                     .attr('x', baseX + 8)
-                    .attr('y', y - 12)
+                    .attr('y', y - rowStep + 3)
                     .attr('width', panelW - 16)
-                    .attr('height', 14)
+                    .attr('height', rowStep - 1)
                     .attr('rx', 3)
                     .style('fill', isActiveFilter ? 'rgba(37, 58, 92, 0.62)' : 'transparent')
                     .style('stroke', isActiveFilter ? 'rgba(120, 170, 245, 0.72)' : 'transparent')
@@ -1748,6 +1840,27 @@ class CryptoSubsystemVisualization {
                     .attr('cy', y - 3)
                     .attr('r', 2.8)
                     .style('fill', dotColor);
+                if (item.source === 'kprobe') {
+                    const live = status === 'active';
+                    const ops = Number(item.ops_per_sec) || 0;
+                    const apis = Array.isArray(item.apis) ? item.apis.map((a) => String(a).split('_')[0]) : [];
+                    row.append('text')
+                        .attr('x', baseX + 22)
+                        .attr('y', y)
+                        .style('font-family', 'Share Tech Mono, monospace')
+                        .style('font-size', '10px')
+                        .style('fill', isActiveFilter ? '#d8e7ff' : (live ? '#d0dae8' : '#7d8a9c'))
+                        .text(live ? `${itemName} · ${[...new Set(apis)].join('/')}` : itemName);
+                    row.append('text')
+                        .attr('x', baseX + panelW - 14)
+                        .attr('y', y)
+                        .attr('text-anchor', 'end')
+                        .style('font-family', 'Share Tech Mono, monospace')
+                        .style('font-size', '10px')
+                        .style('fill', live ? '#8effc8' : '#6f7d8f')
+                        .text(live ? this.archRate(ops) : status);
+                    return;
+                }
                 row.append('text')
                     .attr('x', baseX + 22)
                     .attr('y', y)
@@ -1760,24 +1873,55 @@ class CryptoSubsystemVisualization {
 
         const queueY = baseY + clientsH + gap;
         const queuePanel = drawPanelShell(baseX, queueY, panelW, queueH, 'SYNC VS ASYNC QUEUE');
-        const syncOps = Number(syncAsync.sync_ops_est || 0);
-        const asyncOps = Number(syncAsync.async_ops_est || 0);
-        const qDepth = Number(syncAsync.queue_depth_est || 0);
-        const qLat = Number(syncAsync.queue_latency_ms_est || 0);
-        queuePanel.append('text')
-            .attr('x', baseX + 12)
-            .attr('y', queueY + 38)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '10px')
-            .style('fill', '#aeb9ca')
-            .text(`sync:${syncOps}  async:${asyncOps}  depth:${qDepth}`);
-        queuePanel.append('text')
-            .attr('x', baseX + 12)
-            .attr('y', queueY + 56)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '10px')
-            .style('fill', '#aeb9ca')
-            .text(`queue latency est: ${qLat.toFixed(2)} ms`);
+        if (syncAsync.mode === 'kprobe') {
+            const syncRate = Number(syncAsync.sync_ops_per_sec) || 0;
+            const asyncRate = Number(syncAsync.async_ops_per_sec) || 0;
+            const total = syncRate + asyncRate;
+            const barX = baseX + 12;
+            const barW = panelW - 24;
+            const syncW = total > 0 ? barW * (syncRate / total) : 0;
+            queuePanel.append('text')
+                .attr('x', baseX + 12)
+                .attr('y', queueY + 38)
+                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-size', '10px')
+                .style('fill', '#aeb9ca')
+                .text(`sync ${this.archRate(syncRate)}  ·  async (cryptd) ${this.archRate(asyncRate)}`);
+            queuePanel.append('rect')
+                .attr('x', barX).attr('y', queueY + 46).attr('width', barW).attr('height', 4).attr('rx', 2)
+                .style('fill', 'rgba(120, 140, 170, 0.18)');
+            if (syncW > 0) {
+                queuePanel.append('rect')
+                    .attr('x', barX).attr('y', queueY + 46).attr('width', syncW).attr('height', 4).attr('rx', 2)
+                    .style('fill', '#8effc8').style('opacity', 0.6);
+            }
+            queuePanel.append('text')
+                .attr('x', baseX + 12)
+                .attr('y', queueY + 68)
+                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-size', '9px')
+                .style('fill', '#7f8ea4')
+                .text(asyncRate > 0 ? 'kprobe · cryptd requests run in a kworker' : 'kprobe · every call completed in the caller');
+        } else {
+            const syncOps = Number(syncAsync.sync_ops_est || 0);
+            const asyncOps = Number(syncAsync.async_ops_est || 0);
+            const qDepth = Number(syncAsync.queue_depth_est || 0);
+            const qLat = Number(syncAsync.queue_latency_ms_est || 0);
+            queuePanel.append('text')
+                .attr('x', baseX + 12)
+                .attr('y', queueY + 38)
+                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-size', '10px')
+                .style('fill', '#aeb9ca')
+                .text(`sync:${syncOps}  async:${asyncOps}  depth:${qDepth}`);
+            queuePanel.append('text')
+                .attr('x', baseX + 12)
+                .attr('y', queueY + 56)
+                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-size', '10px')
+                .style('fill', '#aeb9ca')
+                .text(`queue latency est: ${qLat.toFixed(2)} ms`);
+        }
 
         const offloadY = queueY + queueH + gap;
         const offloadPanel = drawPanelShell(baseX, offloadY, panelW, offloadH, 'HW OFFLOAD STATUS');
@@ -1865,8 +2009,8 @@ class CryptoSubsystemVisualization {
         return process.includes(reqName) || protocol.toLowerCase().includes(reqName) || algo.includes(reqName);
     }
 
-    drawNode(group, x, y, label, level, intensity, palette, emphasis) {
-        const width = Math.min(Math.max(132, String(label).length * 7 + 24), 220);
+    drawNode(group, x, y, label, level, intensity, palette, emphasis, maxW = 220) {
+        const width = Math.min(Math.max(132, String(label).length * 7 + 24), 220, maxW);
         const height = 30;
         const radius = 7;
         const lineColor = emphasis ? palette.accent : (intensity > 1.2 ? palette.accent : palette.stroke);
@@ -1884,7 +2028,7 @@ class CryptoSubsystemVisualization {
             .style('opacity', 0.96)
             .style('filter', emphasis || intensity > 1.2 ? 'url(#crypto-line-glow)' : null);
 
-        group.append('text')
+        this.clampSvgText(group.append('text')
             .attr('x', x)
             .attr('y', y)
             .attr('text-anchor', 'middle')
@@ -1893,7 +2037,7 @@ class CryptoSubsystemVisualization {
             .style('font-size', '10px')
             .style('letter-spacing', '0.35px')
             .style('fill', emphasis ? '#ffffff' : '#eef3fb')
-            .text(String(label).toUpperCase());
+            .text(String(label).toUpperCase()), width - 12);
 
         return {
             top: { x, y: y - height / 2 },
@@ -2017,13 +2161,251 @@ class CryptoSubsystemVisualization {
         };
     }
 
+    xtsNextTweak(t) {
+        // IEEE 1619: multiply the tweak by alpha in GF(2^128), little-endian.
+        const out = new Array(16);
+        let carry = 0;
+        for (let i = 0; i < 16; i += 1) {
+            out[i] = ((t[i] << 1) | carry) & 0xff;
+            carry = t[i] >> 7;
+        }
+        if (carry) out[0] ^= 0x87;
+        return out;
+    }
+
+    buildKernelBlock(sample, alg) {
+        // Recompute the first blocks of an exerciser op in the browser and compare
+        // them with the bytes the kernel returned through AF_ALG.
+        const R = window.AESRef;
+        if (!R || !sample || !sample.available) return null;
+        const op = (sample.ops || []).find((o) => o.alg === alg && o.type === 'skcipher');
+        if (!op) return null;
+        const isXts = alg === 'xts(aes)';
+        const key = R.hexToBytes(op.key);
+        const iv = R.hexToBytes(op.iv);
+        const pin = R.hexToBytes(op.in);
+        const kout = R.hexToBytes(op.out);
+        const n = Math.min(4, Math.floor(pin.length / 16), Math.floor(kout.length / 16));
+        if (n < 1 || iv.length !== 16 || key.length !== (isXts ? 32 : 16)) return null;
+        const k1 = key.slice(0, 16);
+        let prev = iv;
+        let tweak = isXts ? R.encryptTrace(iv, key.slice(16, 32)).ciphertext : null;
+        const blocks = [];
+        for (let i = 0; i < n; i += 1) {
+            const p = pin.slice(16 * i, 16 * i + 16);
+            const kernel = kout.slice(16 * i, 16 * i + 16);
+            const mask = isXts ? tweak : prev;
+            const aesIn = p.map((v, j) => v ^ mask[j]);
+            const aesOut = R.encryptTrace(aesIn, k1).ciphertext;
+            const ref = isXts ? aesOut.map((v, j) => v ^ tweak[j]) : aesOut;
+            blocks.push({ p, mask, aesIn, aesOut, ref, kernel, ok: R.bytesToHex(ref) === R.bytesToHex(kernel) });
+            if (isXts) tweak = this.xtsNextTweak(tweak);
+            else prev = kernel;
+        }
+        return {
+            seq: sample.seq,
+            pid: sample.pid,
+            alg,
+            isXts,
+            op,
+            key: k1,
+            iv,
+            blocks,
+            ok: blocks.every((b) => b.ok),
+            bytes: Number(op.bytes) || 0,
+            driver: op.driver || null,
+            driverPriority: op.driver_priority,
+            receivedAt: Date.now()
+        };
+    }
+
+    kernelBlockHeldMode() {
+        if (this.aesOverlay) return 'overlay';
+        if (this.kernelBlockHold) return 'manual';
+        if (this._aesPointerHold) return 'pointer';
+        return 'live';
+    }
+
+    adoptKernelSample(sample) {
+        const block = this.buildKernelBlock(sample, this.kernelBlockAlg);
+        if (block) this.kernelBlock = block;
+    }
+
+    logKernelSample(sample) {
+        const parts = [];
+        let allOk = true;
+        (sample.ops || []).forEach((op) => {
+            let ok = null;
+            if (op.type === 'skcipher') {
+                const b = this.buildKernelBlock(sample, op.alg);
+                ok = b ? b.ok : null;
+            } else if (op.type === 'hash') {
+                ok = op.userspace_match === true;
+            }
+            if (ok === false) allOk = false;
+            parts.push(`${op.alg.replace('(aes)', '')}${ok === null ? '·' : (ok ? '✓' : '✗')}`);
+        });
+        const now = new Date();
+        const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map((v) => String(v).padStart(2, '0')).join(':');
+        const kib = Math.round((Number(sample.ops?.[0]?.bytes) || 0) / 1024);
+        this.kernelSampleLog.unshift({ ts, tag: 'af_alg', ok: allOk, msg: `#${sample.seq} ${kib}K ${parts.join(' ')}` });
+        this.kernelSampleLog.length = Math.min(this.kernelSampleLog.length, 12);
+    }
+
+    ingestKernelTelemetry(meta) {
+        const m = meta.crypto_metrics || {};
+        const num = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+        this.kernelHistory.push({
+            t: Date.now(),
+            entropy: num(m.entropy_pool_bits),
+            lat: num(m.latency_ms),
+            kmb: num(m.kernel_mb_s),
+            net: num(m.net_mb_s),
+            kops: num(m.kernel_ops_per_sec),
+            ops: num(m.ops_per_sec ?? meta.ops_per_sec)
+        });
+        if (this.kernelHistory.length > this.kernelHistoryMax) {
+            this.kernelHistory.splice(0, this.kernelHistory.length - this.kernelHistoryMax);
+        }
+        this.ingestDriverWindow(meta.kernel_ops);
+        const sample = meta.kernel_sample;
+        if (!sample || !sample.available) {
+            if (this.kernelBlock && Date.now() - this.kernelBlock.receivedAt > this.kernelBlockStaleMs) {
+                this.kernelBlock = null;
+            }
+            return;
+        }
+        const id = `${sample.pid}:${sample.seq}`;
+        if (id === this.lastKernelSampleId) return;
+        this.lastKernelSampleId = id;
+        this.lastKernelSample = sample;
+        this.logKernelSample(sample);
+        if (this.kernelBlockHeldMode() === 'live') this.adoptKernelSample(sample);
+    }
+
+    // Bytes per nanosecond spent inside the crypto API call, i.e. GB/s.
+    kernelDriverSpeed(row) {
+        const ops = Number(row?.ops);
+        const bytes = Number(row?.bytes);
+        const lat = Number(row?.avg_lat_us);
+        return ops > 0 && bytes > 0 && lat > 0 ? bytes / (ops * lat * 1000) : null;
+    }
+
+    // The collector rewrites its window every 1.5 s and the page polls every 1.2 s,
+    // so a window is recorded once, keyed by its own timestamp.
+    ingestDriverWindow(ko) {
+        if (!ko || !ko.available || !ko.ts || ko.ts === this.lastKernelOpsTs) return;
+        this.lastKernelOpsTs = ko.ts;
+        const t = Date.now();
+        (Array.isArray(ko.by_driver) ? ko.by_driver : []).forEach((r) => {
+            const speed = this.kernelDriverSpeed(r);
+            if (speed == null) return;
+            const key = `${r.op}|${r.driver}`;
+            let hist = this.driverHistory.get(key);
+            if (!hist) {
+                hist = [];
+                this.driverHistory.set(key, hist);
+            }
+            hist.push({ t, speed, lat: Number(r.avg_lat_us) });
+            if (hist.length > this.kernelHistoryMax) hist.splice(0, hist.length - this.kernelHistoryMax);
+        });
+        if (ko.by_consumer && typeof ko.by_consumer === 'object') {
+            const ops = new Map();
+            Object.entries(ko.by_consumer).forEach(([name, row]) => {
+                const v = Number(row?.ops_per_sec) || 0;
+                if (v > 0 && name !== 'unattributed') ops.set(name, v);
+            });
+            this.consumerHistory.push({ t: Date.parse(ko.ts) || t, ops });
+            if (this.consumerHistory.length > this.kernelHistoryMax) {
+                this.consumerHistory.splice(0, this.consumerHistory.length - this.kernelHistoryMax);
+            }
+        }
+    }
+
+    // Muted gold ramp shared by the history tiles; t in [0, 1], darkest = least.
+    historyTileTone(t) {
+        const stops = [[0, [38, 32, 20]], [0.35, [92, 70, 34]], [0.65, [158, 112, 42]], [0.85, [196, 150, 52]], [1, [222, 190, 92]]];
+        const v = Math.max(0, Math.min(1, t));
+        let k = 1;
+        while (k < stops.length - 1 && v > stops[k][0]) k += 1;
+        const [a, ca] = stops[k - 1];
+        const [b, cb] = stops[k];
+        const f = (v - a) / (b - a);
+        return `rgb(${ca.map((x, i) => Math.round(x + (cb[i] - x) * f)).join(',')})`;
+    }
+
+    setKernelBlockAlg(alg) {
+        if (this.kernelBlockAlg === alg) return;
+        this.kernelBlockAlg = alg;
+        if (this.lastKernelSample) this.adoptKernelSample(this.lastKernelSample);
+        this.updateAesLive();
+    }
+
+    onKernelHoldChanged() {
+        if (this.kernelBlockHeldMode() === 'live' && this.lastKernelSample) {
+            const b = this.kernelBlock;
+            const latest = this.lastKernelSample;
+            if (!b || b.seq !== latest.seq || b.pid !== latest.pid) this.adoptKernelSample(latest);
+        }
+        this.updateAesLive();
+    }
+
+    bindAesHoldTracking() {
+        // Inspecting the AES panels freezes the block under the pointer; leaving resumes.
+        if (!this.svg) return;
+        const update = (inside) => {
+            if (inside === this._aesPointerHold) return;
+            this._aesPointerHold = inside;
+            this.onKernelHoldChanged();
+        };
+        this.svg.on('mousemove.aeshold', (event) => {
+            if (this.activeCryptoView !== 'LINEAR_ANALYSIS') {
+                update(false);
+                return;
+            }
+            const [x, y] = d3.pointer(event, this.svg.node());
+            update(this._aesHoldRects.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h));
+        });
+        this.svg.on('mouseleave.aeshold', () => update(false));
+    }
+
+    updateAesLive() {
+        // Redraw only the live parts of the AES LAB; slots whose key is unchanged keep their DOM.
+        const live = this._aesLive;
+        if (!live || live.tickId !== this.activeAnimationTick || this.activeCryptoView !== 'LINEAR_ANALYSIS' || !this.lastPayload) {
+            return false;
+        }
+        const ctx = live.makeCtx(this.lastPayload);
+        live.slots.forEach((s) => {
+            const k = s.key ? s.key(ctx) : null;
+            if (k !== null && k === s.lastKey) return;
+            s.lastKey = k;
+            s.g.selectAll('*').remove();
+            s.draw(s.g, ctx);
+        });
+        return true;
+    }
+
+    currentAesInput() {
+        const R = window.AESRef;
+        if (!R) return null;
+        const b = this.kernelBlock;
+        if (b && b.blocks[0].ok) {
+            return { pt: b.blocks[0].aesIn.slice(), key: b.key.slice(), source: 'kernel', label: `KERNEL BLOCK #${b.seq} · ${b.alg.toUpperCase()}` };
+        }
+        const dv = this.aesDemo && this.aesDemo.demo_vectors;
+        if (!dv) return null;
+        return { pt: R.hexToBytes(dv.plaintext), key: R.hexToBytes(dv.key), source: 'demo', label: 'FIPS-197 DEMO VECTOR' };
+    }
+
     computeAesLive(aes) {
         // Live avalanche for the CURRENT user-selected input difference, computed
         // in the browser with the real AES-128 so bit-flips update instantly.
         if (!aes || !window.AESRef) return null;
         const R = window.AESRef;
-        const pt = R.hexToBytes(aes.demo_vectors.plaintext);
-        const key = R.hexToBytes(aes.demo_vectors.key);
+        const input = this.currentAesInput();
+        if (!input) return null;
+        const { pt, key, source } = input;
         if (pt.length !== 16 || key.length !== 16) return null;
         if (!Array.isArray(this.aesInputDiff) || this.aesInputDiff.length !== 16) {
             this.aesInputDiff = new Array(16).fill(0);
@@ -2031,7 +2413,7 @@ class CryptoSubsystemVisualization {
         }
         const traceA = R.encryptTrace(pt, key);
         // Self-check against the verified backend ciphertext; degrade gracefully.
-        if (R.bytesToHex(traceA.ciphertext) !== String(aes.demo_vectors.ciphertext)) {
+        if (source === 'demo' && R.bytesToHex(traceA.ciphertext) !== String(aes.demo_vectors.ciphertext)) {
             return null;
         }
         const diff = this.aesInputDiff;
@@ -2053,7 +2435,7 @@ class CryptoSubsystemVisualization {
         }
         const flippedBits = diff.reduce((s, v) => s + R.popcount(v), 0);
         return {
-            pt, key, diff, traceA, traceB, grids, curve, rounds, flippedBits,
+            pt, key, diff, traceA, traceB, grids, curve, rounds, flippedBits, source,
             curvePct: curve.map((h) => Math.round((1000 * h) / 128) / 10)
         };
     }
@@ -2064,13 +2446,13 @@ class CryptoSubsystemVisualization {
         }
         // Toggle the most-significant bit of the clicked byte's difference mask.
         this.aesInputDiff[byteIndex] ^= 0x80;
-        if (this.lastPayload) this.renderFlowMap(this.lastPayload);
+        if (!this.updateAesLive() && this.lastPayload) this.renderFlowMap(this.lastPayload);
     }
 
     resetAesInputDiff() {
         this.aesInputDiff = new Array(16).fill(0);
         this.aesInputDiff[0] = 0x80;
-        if (this.lastPayload) this.renderFlowMap(this.lastPayload);
+        if (!this.updateAesLive() && this.lastPayload) this.renderFlowMap(this.lastPayload);
     }
 
     showTip(lines, event) {
@@ -2081,6 +2463,7 @@ class CryptoSubsystemVisualization {
     }
 
     openAesOpsOverlay(round) {
+        if (this.aesOverlay !== 'ops') this.aesOpsInput = this.currentAesInput();
         this.aesOverlay = 'ops';
         this.aesOpsRound = Math.max(1, Math.min(10, round));
         this.aesOpsClock = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
@@ -2090,11 +2473,13 @@ class CryptoSubsystemVisualization {
     closeAesOpsOverlay() {
         this.aesOverlay = null;
         this.aesOpsRound = null;
+        this.aesOpsInput = null;
         if (this.svg) this.svg.selectAll('.aes-ops-overlay').remove();
         if (this._aesOpsRaf) {
             cancelAnimationFrame(this._aesOpsRaf);
             this._aesOpsRaf = null;
         }
+        this.onKernelHoldChanged();
     }
 
     _aesOverlayShell(titleText, subtitleText) {
@@ -2713,10 +3098,9 @@ class CryptoSubsystemVisualization {
     renderAesOpsOverlay() {
         if (!this.svg || !this.aesOpsRound || !this.aesDemo || !window.AESRef) return;
         const R = window.AESRef;
-        const aes = this.aesDemo;
-        const pt = R.hexToBytes(aes.demo_vectors.plaintext);
-        const key = R.hexToBytes(aes.demo_vectors.key);
-        const trace = R.encryptTrace(pt, key);
+        const input = this.aesOpsInput || this.currentAesInput();
+        if (!input) return;
+        const trace = R.encryptTrace(input.pt, input.key);
         const round = Math.max(1, Math.min(10, this.aesOpsRound));
         const op = trace.ops[round - 1];
         if (!op) return;
@@ -2765,7 +3149,7 @@ class CryptoSubsystemVisualization {
         box.append('text').attr('x', px + 22).attr('y', py + 30)
             .style('font-family', 'Share Tech Mono, monospace').style('font-size', '14px')
             .style('letter-spacing', '0.6px').style('fill', '#e6edf8')
-            .text(`AES-128 · ROUND ${round} OF 10 · OPERATION LAYERS`);
+            .text(`AES-128 · ROUND ${round} OF 10 · OPERATION LAYERS · ${input.label}`);
         box.append('text').attr('x', px + 22).attr('y', py + 48)
             .style('font-family', 'Share Tech Mono, monospace').style('font-size', '9.5px')
             .style('fill', '#8fa0b8')
@@ -3028,22 +3412,13 @@ class CryptoSubsystemVisualization {
     drawLinearAnalysisDashboard(layer, payload, width, height, tickId) {
         const model = this.buildLinearAnalysisModel(payload);
         const aes = (this.aesDemo && this.aesDemo.diffusion) ? this.aesDemo : null;
-        const aesLive = this.computeAesLive(aes);
-        const items = Array.isArray(payload?.items) ? payload.items : [];
+        const R = window.AESRef;
         const metaAll = payload?.meta || {};
         const cpuFlags = metaAll.cpu_flags || {};
-        const cryptoMetrics = metaAll.crypto_metrics || {};
-        const activeAlgorithms = Array.isArray(metaAll.active_algorithms) ? metaAll.active_algorithms : [];
-        const kernelOps = metaAll.kernel_ops || {};
-        const kernelOpsAvail = !!kernelOps.available;
-        const kernelTopOp = (Array.isArray(kernelOps.by_driver) && kernelOps.by_driver.length) ? kernelOps.by_driver[0] : null;
-        const eventLog = Array.isArray(metaAll.event_log) ? metaAll.event_log : [];
-        const entropyCloud = metaAll.entropy_cloud || {};
         const runtimeSources = Array.isArray(payload?.runtime_sources)
             ? payload.runtime_sources
             : (Array.isArray(payload?.meta?.runtime_sources) ? payload.meta.runtime_sources : []);
-        const primary = items[0] || {};
-        const algLabel = model.request === 'AES' ? 'AES-128' : model.request;
+        const mono = 'Share Tech Mono, monospace';
         const margin = 10;
         const gap = 8;
         const headerY = 24;
@@ -3058,7 +3433,8 @@ class CryptoSubsystemVisualization {
         const midY = topY + topH + gap;
         const midH = Math.max(160, Math.floor(height * 0.25));
         const bottomY = midY + midH + gap;
-        const bottomH = Math.max(84, height - bottomY - 12);
+        // Bottom 36 px belong to the HTML telemetry line (bottom: 16px, ~15 px tall).
+        const bottomH = Math.max(84, height - bottomY - 36);
         const leftW = Math.max(205, Math.floor(width * 0.16));
         const rightW = Math.max(225, Math.floor(width * 0.18));
         const centerX = margin + leftW + gap;
@@ -3078,7 +3454,7 @@ class CryptoSubsystemVisualization {
             g.append('text')
                 .attr('x', x + 10)
                 .attr('y', y + 18)
-                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-family', mono)
                 .style('font-size', '11px')
                 .style('letter-spacing', '0.45px')
                 .style('fill', '#d9e4f5')
@@ -3087,7 +3463,7 @@ class CryptoSubsystemVisualization {
                 g.append('text')
                     .attr('x', x + 10)
                     .attr('y', y + 34)
-                    .style('font-family', 'Share Tech Mono, monospace')
+                    .style('font-family', mono)
                     .style('font-size', '9px')
                     .style('fill', '#8fa0b8')
                     .text(subtitle);
@@ -3102,54 +3478,93 @@ class CryptoSubsystemVisualization {
             if (value < 0.5) return '#e05274';
             return '#ff8a42';
         };
-        const spark = (g, x, y, w, h, seed, color) => {
-            const p = d3.path();
-            for (let i = 0; i < 28; i += 1) {
-                const px = x + (w / 27) * i;
-                const v = Math.sin((seed + i) * 0.7) * 0.35 + Math.sin((seed + i) * 0.19) * 0.2;
-                const py = y + h * 0.5 - v * h * 0.7;
-                if (i === 0) p.moveTo(px, py);
-                else p.lineTo(px, py);
-            }
-            g.append('path')
-                .attr('d', p.toString())
-                .style('fill', 'none')
-                .style('stroke', color)
-                .style('stroke-width', 1)
-                .style('stroke-opacity', 0.82);
-        };
         const showAnalysisTip = (lines, event) => {
             if (!this.hoverCard) return;
             this.hoverCard.textContent = lines.join('\n');
             this.hoverCard.style.display = 'block';
             this.positionHoverCard(event);
         };
-        const runtimeQuality = runtimeSources.filter((source) => source.active).reduce((score, source) => {
-            const src = String(source.source || '');
-            if (src === 'direct') return score + 3;
-            if (src === 'procfs') return score + 2;
-            return score + 1;
-        }, 0);
+        const tipOn = (sel, lines) => sel
+            .on('mouseenter', (event) => showAnalysisTip(typeof lines === 'function' ? lines() : lines, event))
+            .on('mousemove', (event) => this.positionHoverCard(event))
+            .on('mouseleave', () => this.hideHoverCard());
+        const txt = (g, x, y, text, size, fill, anchor = 'start') => g.append('text')
+            .attr('x', x)
+            .attr('y', y)
+            .attr('text-anchor', anchor)
+            .style('font-family', mono)
+            .style('font-size', `${size}px`)
+            .style('fill', fill)
+            .text(text);
+        // Shrink, then truncate, a label that would cross its panel edge.
+        const fit = (sel, maxW) => {
+            const node = sel.node();
+            if (!node || !node.getComputedTextLength) return sel;
+            let len = node.getComputedTextLength();
+            if (!len || len <= maxW) return sel;
+            const size = parseFloat(sel.style('font-size')) || 9;
+            sel.style('font-size', `${Math.max(7, (size * maxW) / len)}px`);
+            len = node.getComputedTextLength();
+            let s = sel.text();
+            while (len > maxW && s.length > 4) {
+                s = s.slice(0, -2);
+                sel.text(`${s}…`);
+                len = node.getComputedTextLength();
+            }
+            return sel;
+        };
+        const hex2 = (v) => (v & 0xff).toString(16).padStart(2, '0');
+        const hexs = (bytes) => bytes.map(hex2).join(' ');
+        const ascii = (bytes) => bytes.map((v) => (v >= 0x20 && v < 0x7f ? String.fromCharCode(v) : '·')).join('');
+        const fmtBytes = (n) => (n >= 1024 ? `${Math.round(n / 1024)} KiB` : `${n} B`);
+        const fmtNum = (v, digits = 0) => (v == null || !Number.isFinite(Number(v)) ? 'n/a' : Number(v).toFixed(digits));
+        const sampleReason = (c) => {
+            const s = c.sample || {};
+            if (c.block && !c.labKernel) return 'kernel output did not match the reference';
+            if (s.available || c.block) return '';
+            return `no kernel sample (${s.reason || 'n/a'})`;
+        };
+
+        const slots = [];
+        const slot = (key, draw) => {
+            slots.push({ g: layer.append('g'), key, draw, lastKey: null });
+        };
+        const blockKey = (c) => `${c.labKernel ? 'k' : 'd'}|${c.block ? `${c.block.pid}:${c.block.seq}:${c.block.alg}` : '-'}|${c.aesLive ? 1 : 0}`;
+        const diffKey = () => (this.aesInputDiff || []).join(',');
+        const makeCtx = (p) => {
+            const meta = p?.meta || {};
+            const aesLive = this.computeAesLive(aes);
+            return {
+                meta,
+                items: Array.isArray(p?.items) ? p.items : [],
+                metrics: meta.crypto_metrics || {},
+                kernelOps: meta.kernel_ops || {},
+                sample: meta.kernel_sample || {},
+                entropyCloud: meta.entropy_cloud || {},
+                activeAlgorithms: Array.isArray(meta.active_algorithms) ? meta.active_algorithms : [],
+                eventLog: Array.isArray(meta.event_log) ? meta.event_log : [],
+                aesLive,
+                block: this.kernelBlock,
+                labKernel: !!(aesLive && aesLive.source === 'kernel'),
+                hold: this.kernelBlockHeldMode()
+            };
+        };
 
         layer.append('text')
             .attr('x', width * 0.5)
             .attr('y', headerY)
             .attr('text-anchor', 'middle')
-            .style('font-family', 'Share Tech Mono, monospace')
+            .style('font-family', mono)
             .style('font-size', '18px')
             .style('letter-spacing', '1px')
             .style('fill', '#dfe8f7')
-            .text('LINEAR CRYPTOANALYSIS VISUALIZATION');
-        layer.append('text')
-            .attr('x', width * 0.5)
-            .attr('y', headerY + 18)
-            .attr('text-anchor', 'middle')
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '10px')
-            .style('fill', '#9cabc0')
-            .text(aes
-                ? `${algLabel} - ${aes.rounds} ROUNDS - REFERENCE COMPUTATION (DEMO VECTORS)`
-                : `${algLabel} - ${model.rounds} ROUNDS - LINEAR APPROXIMATION TRACKING`);
+            .text('AES LAB · KERNEL CRYPTO API');
+        slot((c) => `${blockKey(c)}|${sampleReason(c)}`, (g, c) => {
+            let line = 'AES-128 · LOADING THE REFERENCE IMPLEMENTATION';
+            if (c.labKernel) line = `AES-128 · LIVE ${c.block.alg.toUpperCase()} BLOCK FROM THE KERNEL (AF_ALG EXERCISER)`;
+            else if (c.aesLive) line = `AES-128 · FIPS-197 DEMO VECTOR · ${sampleReason(c).toUpperCase()}`;
+            fit(txt(g, width * 0.5, headerY + 18, line, 10, '#9cabc0', 'middle'), Math.max(320, width * 0.36));
+        });
 
         if (aes) {
             const explore = [
@@ -3164,7 +3579,7 @@ class CryptoSubsystemVisualization {
                 g.append('rect').attr('x', bx).attr('y', controlsY - 16).attr('width', bw).attr('height', 22).attr('rx', 4)
                     .style('fill', 'rgba(24, 40, 62, 0.9)').style('stroke', 'rgba(128, 190, 255, 0.6)').style('stroke-width', 1);
                 g.append('text').attr('x', bx + bw / 2).attr('y', controlsY - 1).attr('text-anchor', 'middle')
-                    .style('font-family', 'Share Tech Mono, monospace').style('font-size', '9px')
+                    .style('font-family', mono).style('font-size', '9px')
                     .style('fill', '#cfe3ff').text(label);
             });
         }
@@ -3191,7 +3606,7 @@ class CryptoSubsystemVisualization {
                 .attr('x', x + 38)
                 .attr('y', controlsY - 1)
                 .attr('text-anchor', 'middle')
-                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-family', mono)
                 .style('font-size', '9px')
                 .style('fill', isActive ? '#d8eaff' : '#9dafc5')
                 .text(mode);
@@ -3213,178 +3628,220 @@ class CryptoSubsystemVisualization {
             layer.append('text')
                 .attr('x', x + 8)
                 .attr('y', badgesY - 1)
-                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-family', mono)
                 .style('font-size', '8px')
                 .style('fill', color)
                 .text(`${String(source.label || source.id).slice(0, 11)}:${src}`);
         });
 
-        const ctx = panel(margin, leftTopY, leftW, contextH, 'PROCESS CONTEXT');
-        [
-            ['process', primary.process || 'kernel/user'],
-            ['pid', primary.pid || '?'],
-            ['protocol', primary.protocol || 'CRYPTO API'],
-            ['algorithm', primary.algorithm || `${model.request}-GCM/SHA256`],
-            ['kernel path', model.selectedDriver],
-            ['cpu flags', (Array.isArray(cpuFlags.display) && cpuFlags.display.length)
-                ? cpuFlags.display.join(', ')
-                : (model.selectedDriver.includes('aes') ? 'AES-NI, PCLMULQDQ' : 'generic/simd')]
-        ].forEach(([k, v], idx) => {
-            ctx.append('text')
-                .attr('x', margin + 14)
-                .attr('y', leftTopY + 28 + idx * 12)
-                .style('font-family', 'Share Tech Mono, monospace')
-                .style('font-size', '8.8px')
-                .style('fill', '#9fb0c7')
-                .text(`${k}:`);
-            ctx.append('text')
-                .attr('x', margin + 76)
-                .attr('y', leftTopY + 28 + idx * 12)
-                .style('font-family', 'Share Tech Mono, monospace')
-                .style('font-size', '8.8px')
-                .style('fill', '#d0dae8')
-                .text(String(v).slice(0, 24));
-        });
-
-        const flow = panel(margin, dataFlowY, leftW, dataFlowH, 'DATA FLOW');
-        const flowSteps = ['userspace', 'TLS 1.3', 'sendmsg()/recvmsg()', 'AF_ALG', 'crypto_aead_encrypt', `${model.selectedDriver}`];
-        flowSteps.forEach((step, idx) => {
-            const y = dataFlowY + 30 + idx * 18;
-            flow.append('text')
-                .attr('x', margin + leftW * 0.5)
-                .attr('y', y)
-                .attr('text-anchor', 'middle')
-                .style('font-family', 'Share Tech Mono, monospace')
-                .style('font-size', '9px')
-                .style('fill', idx === flowSteps.length - 1 ? '#9dffca' : '#b6c4d7')
-                .text(step.slice(0, 24));
-            if (idx < flowSteps.length - 1) {
-                flow.append('line')
-                    .attr('x1', margin + leftW * 0.5)
-                    .attr('x2', margin + leftW * 0.5)
-                    .attr('y1', y + 6)
-                    .attr('y2', y + 14)
-                    .style('stroke', 'rgba(122, 150, 190, 0.48)');
-            }
-        });
-        if (kernelOpsAvail && kernelTopOp) {
-            flow.append('text')
-                .attr('x', margin + leftW * 0.5)
-                .attr('y', dataFlowY + dataFlowH - 8)
-                .attr('text-anchor', 'middle')
-                .style('font-family', 'Share Tech Mono, monospace')
-                .style('font-size', '7.5px')
-                .style('fill', '#9dffca')
-                .text(`live: ${String(kernelTopOp.op || '')} ${Math.round(Number(kernelTopOp.ops_per_sec) || 0)}/s`);
-        }
-
-        const map = panel(centerX, topY, centerW, topH, 'BIT CORRELATION MAP (LINEAR APPROXIMATION)');
-        const mapLeft = centerX + 72;
-        const mapRight = centerX + centerW - 94;
-        const mapTop = topY + 56;
-        const mapBottom = topY + topH - 72;
-        const bitRows = 8;
-        const roundCount = Math.min(model.rounds, 8);
-        const bitY = (idx) => mapTop + (mapBottom - mapTop) * (idx / Math.max(1, bitRows - 1));
-        map.append('text').attr('x', mapLeft - 38).attr('y', topY + 44).style('font-family', 'Share Tech Mono, monospace').style('font-size', '9px').style('fill', '#9eafc4').text('PLAINTEXT BITS');
-        map.append('text').attr('x', mapRight + 6).attr('y', topY + 44).style('font-family', 'Share Tech Mono, monospace').style('font-size', '9px').style('fill', '#9eafc4').text('CIPHERTEXT BITS');
-        for (let row = 0; row < bitRows; row += 1) {
-            const y = bitY(row);
-            map.append('text').attr('x', mapLeft - 54).attr('y', y + 3).style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px').style('fill', '#8fa0b8').text(`P${row}`);
-            map.append('text').attr('x', mapRight + 54).attr('y', y + 3).style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px').style('fill', '#8fa0b8').text(`C${row}`);
-            for (let b = 0; b < 5; b += 1) {
-                map.append('circle').attr('cx', mapLeft - 30 + b * 7).attr('cy', y).attr('r', 1.8).style('fill', ((model.seed + row + b) % 3) ? '#7754d8' : '#ff704c').style('opacity', 0.68);
-                map.append('circle').attr('cx', mapRight + 18 + b * 7).attr('cy', y).attr('r', 1.8).style('fill', ((model.seed + row + b) % 4) ? '#ff704c' : '#7754d8').style('opacity', 0.68);
-            }
-        }
-        const layerXs = Array.from({ length: roundCount }, (_, idx) => mapLeft + 56 + ((mapRight - mapLeft - 112) / Math.max(1, roundCount - 1)) * idx);
-        layerXs.forEach((x, idx) => {
-            const bias = model.bestTrail[idx]?.bias || model.baseBias;
-            const color = heatColor((bias / Math.max(model.maxBias, 0.001)) - 0.45);
-            const depLayer = aes ? (aes.diffusion.dependency_layers[idx] || null) : null;
-            map.append('text').attr('x', x).attr('y', topY + 46).attr('text-anchor', 'middle').style('font-family', 'Share Tech Mono, monospace').style('font-size', '8.5px').style('fill', '#b7c3d3').text(idx % 3 === 0 ? `R${idx}` : (idx % 3 === 1 ? `M${idx}` : `K${idx}`));
-            const roundRect = map.append('rect')
-                .attr('x', x - 17)
-                .attr('y', mapTop - 12)
-                .attr('width', 34)
-                .attr('height', mapBottom - mapTop + 24)
-                .style('fill', color)
-                .style('fill-opacity', 0.18 + idx * 0.025)
-                .style('stroke', color)
-                .style('stroke-opacity', 0.58)
-                .style('cursor', 'crosshair')
-                .on('mouseenter', (event) => {
-                    roundRect.style('stroke-width', 2).style('stroke-opacity', 0.95);
-                    showAnalysisTip([
-                        `round layer : ${idx}`,
-                        `stage       : ${idx % 3 === 0 ? 'round' : (idx % 3 === 1 ? 'mix/linear' : 'key add')}`,
-                        `bias        : +${bias.toFixed(6)}`,
-                        `correlation : +${(bias * 2).toFixed(6)}`,
-                        `active sbox : ${model.bestTrail[idx]?.activeSboxes || '-'}`
-                    ], event);
-                })
-                .on('mousemove', (event) => this.positionHoverCard(event))
-                .on('mouseleave', () => {
-                    roundRect.style('stroke-width', 1).style('stroke-opacity', 0.58);
-                    this.hideHoverCard();
-                });
-            for (let row = 0; row < bitRows; row += 1) {
-                for (let col = 0; col < 4; col += 1) {
-                    const depVal = depLayer ? Number(depLayer[row][col]) : null;
-                    const v = (depVal != null) ? (depVal * 1.4 - 0.45) : Math.sin((model.seed + idx * 11 + row * 7 + col) * 0.22);
-                    const cellOpacity = (depVal != null) ? (0.2 + depVal * 0.72) : (0.28 + Math.abs(v) * 0.5);
-                    const cellRect = map.append('rect')
-                        .attr('x', x - 13 + col * 7)
-                        .attr('y', bitY(row) - 5)
-                        .attr('width', 4)
-                        .attr('height', 10)
-                        .style('fill', heatColor(v))
-                        .style('opacity', cellOpacity)
-                        .style('cursor', 'crosshair')
-                        .on('mouseenter', (event) => {
-                            cellRect.style('opacity', 1).style('stroke', '#ffffff').style('stroke-width', 0.5);
-                            showAnalysisTip((depVal != null) ? [
-                                `diffusion cell : round ${idx}`,
-                                `in byte-group  : ${row}  ->  out byte-group : ${col}`,
-                                `influence      : ${(depVal * 100).toFixed(1)}%`,
-                                `source         : real AES-128 (demo vectors)`
-                            ] : [
-                                `LAT cell    : R${idx} / bit ${row}.${col}`,
-                                `mask value  : ${v >= 0 ? '+' : ''}${v.toFixed(4)}`,
-                                `bias class  : ${Math.abs(v) > 0.72 ? 'hot approximation' : 'low signal'}`,
-                                `source      : deterministic model`
-                            ], event);
-                        })
-                        .on('mousemove', (event) => this.positionHoverCard(event))
-                        .on('mouseleave', () => {
-                            cellRect.style('opacity', cellOpacity).style('stroke', 'none');
-                            this.hideHoverCard();
-                        });
-                }
-            }
-        });
-        for (let row = 0; row < bitRows; row += 1) {
-            const startY = bitY(row);
-            layerXs.forEach((x, idx) => {
-                const nextX = idx === layerXs.length - 1 ? mapRight + 14 : layerXs[idx + 1] - 18;
-                const nextY = bitY((row + idx + (model.seed % 3)) % bitRows);
-                const p = d3.path();
-                p.moveTo(idx === 0 ? mapLeft - 8 : x + 18, startY);
-                p.bezierCurveTo(x + 22, startY, nextX - 24, nextY, nextX, nextY);
-                map.append('path')
-                    .attr('d', p.toString())
-                    .style('fill', 'none')
-                    .style('stroke', heatColor(Math.sin((row + idx + model.seed) * 0.31)))
-                    .style('stroke-width', 0.65)
-                    .style('stroke-opacity', 0.34);
+        const cpuFlagText = (Array.isArray(cpuFlags.display) && cpuFlags.display.length) ? cpuFlags.display.join(', ') : 'n/a';
+        panel(margin, leftTopY, leftW, contextH, 'PROCESS CONTEXT');
+        slot((c) => {
+            const primary = c.items[0] || {};
+            return `${c.block ? `${c.block.pid}:${c.block.alg}:${c.block.driver}` : '-'}|${primary.process}|${primary.pid}`;
+        }, (g, c) => {
+            const b = c.block;
+            const primary = c.items[0] || {};
+            const rows = b ? [
+                ['process', 'kernel-ai exerciser'],
+                ['pid', b.pid || '?'],
+                ['interface', `AF_ALG ${b.op.type}`],
+                ['algorithm', `${b.alg} · AES-128`],
+                ['kernel path', b.driver || 'n/a'],
+                ['cpu flags', cpuFlagText]
+            ] : [
+                ['process', primary.process || 'n/a'],
+                ['pid', primary.pid || '?'],
+                ['protocol', primary.protocol || 'n/a'],
+                ['algorithm', primary.algorithm || 'n/a'],
+                ['kernel path', model.selectedDriver],
+                ['cpu flags', cpuFlagText]
+            ];
+            rows.forEach(([k, v], idx) => {
+                txt(g, margin + 14, leftTopY + 28 + idx * 12, `${k}:`, 8.8, '#9fb0c7');
+                fit(txt(g, margin + 76, leftTopY + 28 + idx * 12, String(v), 8.8, '#d0dae8'), leftW - 84);
             });
-        }
-        const biasX = centerX + centerW * 0.26;
-        const biasY = topY + topH - 40;
-        map.append('text').attr('x', centerX + centerW * 0.5).attr('y', biasY - 12).attr('text-anchor', 'middle').style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px').style('fill', '#9caec5').text('CORRELATION (BIAS)');
-        map.append('line').attr('x1', biasX).attr('x2', biasX + centerW * 0.48).attr('y1', biasY).attr('y2', biasY).style('stroke', '#fa7d48').style('stroke-width', 3).style('filter', 'url(#crypto-line-glow)');
-        map.append('line').attr('x1', biasX).attr('x2', biasX + centerW * 0.24).attr('y1', biasY).attr('y2', biasY).style('stroke', '#5b48ff').style('stroke-width', 3);
-        ['-0.5', '0', '+0.5'].forEach((t, idx) => map.append('text').attr('x', biasX + idx * centerW * 0.24).attr('y', biasY + 16).attr('text-anchor', 'middle').style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px').style('fill', '#9caec5').text(t));
+        });
+
+        panel(margin, dataFlowY, leftW, dataFlowH, 'DATA FLOW');
+        slot(null, (g, c) => {
+            const b = c.block;
+            const cx = margin + leftW * 0.5;
+            if (!b) {
+                const top = (c.kernelOps.by_driver || [])[0];
+                const lines = [['no AF_ALG sample', '#b6c4d7'], [sampleReason(c) || 'waiting for the exerciser', '#8fa0b8']];
+                if (c.kernelOps.available && top) lines.push([`kprobe: ${top.driver} ${top.op} ${fmtNum(top.ops_per_sec)}/s`, '#9dffca']);
+                lines.forEach(([s, color], idx) => fit(txt(g, cx, dataFlowY + 40 + idx * 16, s, 8.5, color, 'middle'), leftW - 14));
+                return;
+            }
+            const cur = (c.sample.ops || []).find((o) => o.alg === b.alg) || {};
+            const obs = cur.observed;
+            const steps = [
+                [`exerciser · pid ${b.pid}`, '#ffcf9a'],
+                [`socket(AF_ALG) · bind "${b.alg}"`, '#b6c4d7'],
+                [`setsockopt ALG_SET_KEY · ${b.isXts ? 32 : 16} B`, '#b6c4d7'],
+                [`sendmsg ALG_OP_ENCRYPT · ${fmtBytes(b.bytes)}`, '#b6c4d7'],
+                ['crypto_skcipher_encrypt()', '#b6c4d7'],
+                [obs ? `${obs.driver} · ${fmtNum(obs.ops_per_sec)}/s · ${fmtNum(obs.avg_lat_us, 1)} µs` : `${b.driver || 'driver n/a'}`, '#9dffca'],
+                [`recv() · ${fmtBytes(b.bytes)} ciphertext`, '#8fdcff']
+            ];
+            const y0 = dataFlowY + 32;
+            const pitch = (dataFlowH - 42) / (steps.length - 1);
+            steps.forEach(([s, color], idx) => {
+                const y = y0 + idx * pitch;
+                fit(txt(g, cx, y, s, 8.5, color, 'middle'), leftW - 14);
+                if (idx < steps.length - 1 && pitch >= 15) {
+                    g.append('line').attr('x1', cx).attr('x2', cx).attr('y1', y + 3).attr('y2', y + pitch - 9)
+                        .style('stroke', 'rgba(122, 150, 190, 0.48)');
+                }
+            });
+        });
+
+        // LIVE KERNEL BLOCK: one block of the exerciser's message, round by round.
+        const stripCols = 14;
+        const stripCw = (centerW - 24) / stripCols;
+        const stripCell = Math.max(5, Math.min(20, (stripCw - 8) / 4, (topH - 64 - 34 - 72) / 4));
+        const stripHex = stripCell >= 12.5;
+        const stripFont = Math.min(11, stripCell * 0.62);
+        const stripGy = topY + 64;
+        const stripBottom = stripGy + stripCell * 4;
+        const stripOps = stripCw >= 44;
+        const stripVy = stripBottom + (stripOps ? 34 : 22);
+        const cellFill = (kind, v) => {
+            const a = (0.06 + (v / 255) * 0.3).toFixed(3);
+            if (kind === 'in') return `rgba(255, 207, 154, ${a})`;
+            if (kind === 'out') return `rgba(142, 255, 200, ${a})`;
+            if (kind === 'mix') return `rgba(143, 220, 255, ${a})`;
+            return `rgba(150, 170, 205, ${a})`;
+        };
+        const kindColor = { in: '#ffcf9a', mix: '#8fdcff', round: '#b7c3d3', out: '#8effc8' };
+        const textColor = { in: '#ffe2bf', mix: '#d4eefc', round: '#dbe5f2', out: '#c8f5e0' };
+        panel(centerX, topY, centerW, topH, 'LIVE KERNEL BLOCK · AES-128 ROUND BY ROUND');
+        slot((c) => `${this.kernelBlockAlg}|${c.hold}|${c.block ? 1 : 0}`, (g, c) => {
+            if (!c.block) return;
+            const mode = c.hold;
+            const label = mode === 'live' ? 'LIVE' : (mode === 'manual' ? 'HOLD' : `HOLD · ${mode}`);
+            const color = mode === 'live' ? '#8effc8' : '#ffcf7a';
+            let x = centerX + centerW - 10;
+            const hw = 16 + label.length * 5.4;
+            x -= hw;
+            const hg = g.append('g').style('cursor', 'pointer').on('click', () => {
+                this.kernelBlockHold = !this.kernelBlockHold;
+                this.onKernelHoldChanged();
+            });
+            hg.append('rect').attr('x', x).attr('y', topY + 6).attr('width', hw).attr('height', 17).attr('rx', 3)
+                .style('fill', 'rgba(8, 13, 20, 0.92)').style('stroke', color).style('stroke-opacity', 0.6);
+            txt(hg, x + hw / 2, topY + 18, label, 8.5, color, 'middle').style('pointer-events', 'none');
+            tipOn(hg, ['LIVE: a new block every telemetry tick', 'HOLD: keep this block (pointer over the AES panels holds too)']);
+            [['XTS', 'xts(aes)'], ['CBC', 'cbc(aes)']].forEach(([name, alg]) => {
+                x -= 46;
+                const on = this.kernelBlockAlg === alg;
+                const cg = g.append('g').style('cursor', 'pointer').on('click', () => this.setKernelBlockAlg(alg));
+                cg.append('rect').attr('x', x).attr('y', topY + 6).attr('width', 40).attr('height', 17).attr('rx', 3)
+                    .style('fill', on ? 'rgba(38, 63, 98, 0.95)' : 'rgba(7, 11, 17, 0.82)')
+                    .style('stroke', on ? 'rgba(128, 190, 255, 0.86)' : 'rgba(122, 145, 176, 0.32)');
+                txt(cg, x + 20, topY + 18, name, 8.5, on ? '#d8eaff' : '#9dafc5', 'middle').style('pointer-events', 'none');
+            });
+        });
+        slot((c) => `${blockKey(c)}|${c.block ? c.block.ok : ''}`, (g, c) => {
+            const b = c.block;
+            const live = c.aesLive;
+            if (!R || (!b && !live)) {
+                txt(g, centerX + 10, topY + 40, aes ? 'no AES reference' : 'loading the AES reference…', 9, '#8fa0b8');
+                return;
+            }
+            const b0 = b ? b.blocks[0] : null;
+            const trace = b ? R.encryptTrace(b0.aesIn, b.key) : live.traceA;
+            fit(txt(g, centerX + 10, topY + 36, b
+                ? `exerciser pid ${b.pid} → AF_ALG "${b.alg}" · ${fmtBytes(b.bytes)} message, cycle #${b.seq} · block 0 of ${Math.floor(b.bytes / 16)}`
+                : `FIPS-197 appendix C.1 vector · ${sampleReason(c)}`, 9, '#8fa0b8'), centerW - 20);
+            const cols = [];
+            if (b) {
+                cols.push({ label: 'P0', bytes: b0.p, kind: 'in', tip: 'plaintext block 0, as the exerciser sent it' });
+                cols.push({ label: b.isXts ? '⊕T0' : '⊕IV', bytes: b0.aesIn, kind: 'mix', tip: b.isXts ? 'P0 ⊕ tweak T0 = AES input' : 'P0 ⊕ IV = AES input (CBC)' });
+            } else {
+                cols.push({ label: 'PT', bytes: live.pt, kind: 'in', tip: 'FIPS-197 plaintext' });
+            }
+            trace.roundStates.forEach((st, r) => cols.push({
+                label: r === 0 ? '⊕K0' : `R${r}`,
+                bytes: st,
+                kind: 'round',
+                round: r,
+                tip: r === 0 ? 'AES input ⊕ round key 0' : `state after round ${r}`
+            }));
+            if (b) {
+                cols.push({
+                    label: 'KERNEL',
+                    bytes: b0.kernel,
+                    kind: 'out',
+                    tip: `returned by ${b.driver || 'the kernel'} through AF_ALG recv()${b.isXts ? ' (= R10 ⊕ T0)' : ''}`
+                });
+            }
+            const gx0 = centerX + 12;
+            cols.forEach((col, ci) => {
+                const x = gx0 + ci * stripCw + (stripCw - stripCell * 4) / 2;
+                txt(g, x + stripCell * 2, stripGy - 8, col.label, 8, kindColor[col.kind], 'middle');
+                for (let i = 0; i < 16; i += 1) {
+                    const v = col.bytes[i] & 0xff;
+                    const cx = x + Math.floor(i / 4) * stripCell;
+                    const cy = stripGy + (i % 4) * stripCell;
+                    g.append('rect').attr('x', cx).attr('y', cy).attr('width', stripCell - 1).attr('height', stripCell - 1)
+                        .style('fill', cellFill(col.kind, v))
+                        .style('stroke', 'rgba(120, 150, 190, 0.18)').style('stroke-width', 0.5);
+                    if (stripHex) {
+                        let glyph = hex2(v);
+                        if (col.kind === 'in' && v === 0x20) glyph = '·';
+                        else if (col.kind === 'in' && v > 0x20 && v < 0x7f) glyph = String.fromCharCode(v);
+                        txt(g, cx + (stripCell - 1) / 2, cy + stripCell * 0.66, glyph, stripFont, textColor[col.kind], 'middle');
+                    }
+                }
+                if (ci < cols.length - 1) {
+                    const nx = gx0 + (ci + 1) * stripCw + (stripCw - stripCell * 4) / 2;
+                    if (nx - (x + stripCell * 4) >= 5) {
+                        g.append('line').attr('x1', x + stripCell * 4 + 1).attr('x2', nx - 2)
+                            .attr('y1', stripGy + stripCell * 2).attr('y2', stripGy + stripCell * 2)
+                            .style('stroke', 'rgba(122, 150, 190, 0.45)');
+                    }
+                }
+                const inspect = col.kind === 'round' && col.round >= 1;
+                if (inspect && stripOps) {
+                    txt(g, x + stripCell * 2, stripBottom + 12, col.round < 10 ? 'SB SR MC K' : 'SB SR K', 6.5, '#6f8098', 'middle');
+                }
+                const hit = g.append('rect').attr('x', gx0 + ci * stripCw).attr('y', stripGy - 18)
+                    .attr('width', stripCw).attr('height', stripCell * 4 + (stripOps ? 34 : 22))
+                    .style('fill', 'transparent').style('cursor', inspect ? 'pointer' : 'crosshair');
+                tipOn(hit, [
+                    `${col.label} · ${col.tip}`,
+                    hexs(col.bytes),
+                    col.kind === 'in' ? `"${ascii(col.bytes)}"` : '',
+                    inspect ? 'click: SubBytes / ShiftRows / MixColumns / AddRoundKey' : ''
+                ].filter(Boolean));
+                if (inspect) hit.on('click', () => this.openAesOpsOverlay(col.round));
+            });
+            const lines = [];
+            if (b) {
+                const ref = b.isXts ? b0.ref : trace.ciphertext;
+                lines.push([`plaintext   "${ascii(b0.p)}" ${b.isXts ? '⊕ T0' : '⊕ IV'} → AES-128, test key ${b.key.map(hex2).join('')}`, '#ffcf9a']);
+                lines.push([`kernel      ${hexs(b0.kernel)}   ${b.driver || 'driver n/a'} via AF_ALG recv()`, '#8effc8']);
+                lines.push([`this page   ${hexs(ref)}   ${b0.ok ? '✓ the same 16 bytes, recomputed in the browser' : '✗ differs from the kernel output'}`, b0.ok ? '#8effc8' : '#ffcf7a']);
+            } else {
+                lines.push([`plaintext   ${hexs(live.pt)}   key ${live.key.map(hex2).join('')}`, '#ffcf9a']);
+                lines.push([`ciphertext  ${hexs(trace.ciphertext)}   ✓ FIPS-197 appendix C.1`, '#8fdcff']);
+            }
+            lines.forEach(([s, color], idx) => fit(txt(g, centerX + 10, stripVy + idx * 14, s, 8.5, color), centerW - 20));
+        });
+        slot(null, (g, c) => {
+            const b = c.block;
+            if (!b) return;
+            const cur = (c.sample.ops || []).find((o) => o.alg === b.alg) || {};
+            const o = cur.observed;
+            const row = o ? (c.kernelOps.by_driver || []).find((r) => r.driver === o.driver) : null;
+            const total = row && Number(row.total_ops) ? ` · ${Number(row.total_ops).toLocaleString('en-US')} ops since the collector started` : '';
+            const s = o
+                ? `kprobe: ${o.driver} ${o.op} · ${fmtNum(o.ops_per_sec)}/s · ${fmtNum(o.avg_lat_us, 1)} µs/op${total}`
+                : `kprobe collector not running here · driver from /proc/crypto (priority ${b.driverPriority ?? '?'})`;
+            fit(txt(g, centerX + 10, stripVy + 42, s, 8.5, o ? '#9dffca' : '#8fa0b8'), centerW - 20);
+        });
 
         const infoH = Math.max(118, Math.min(138, Math.floor(topH * 0.58)));
         const biasPanelY = topY + infoH + 8;
@@ -3404,88 +3861,74 @@ class CryptoSubsystemVisualization {
                 `#approx |bias|=${aes.lat.max_abs_lat}/256`,
                 `source: real S-box`
             ];
-        })() : [
-            `approximation:`,
-            `P[L(P,K) = L(C)] = ${(0.5 + model.maxBias).toFixed(7)}`,
-            `bias: +${model.maxBias.toFixed(7)}`,
-            `correlation: +${(model.maxBias * 2).toFixed(7)}`,
-            `mask(hex):`,
-            `P: 0x${(model.seed & 0xffff).toString(16).padStart(4, '0')}`,
-            `C: 0x${((model.seed * 17) & 0xffff).toString(16).padStart(4, '0')}`,
-            `rounds: ${model.rounds}/${model.rounds}`,
-            `quality: good`
-        ];
+        })() : ['loading the S-box tables…'];
         infoLines.forEach((line, idx) => {
             info.append('text')
                 .attr('x', centerX + centerW + gap + 12)
                 .attr('y', topY + 42 + idx * 11)
-                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-family', mono)
                 .style('font-size', '8.2px')
                 .style('fill', idx === 2 || idx === 8 ? '#8effc8' : '#b3bfd0')
                 .text(line);
         });
-        const biasPanel = panel(centerX + centerW + gap, biasPanelY, rightW, biasPanelH, aes ? 'AVALANCHE OVER ROUNDS' : 'BIAS OVER ROUNDS', aes ? '% OF STATE BITS FLIPPED' : '');
+        panel(centerX + centerW + gap, biasPanelY, rightW, biasPanelH, 'AVALANCHE OVER ROUNDS', '% OF STATE BITS FLIPPED');
         const chartX = centerX + centerW + gap + 34;
         const chartY = biasPanelY + 42;
         const chartW = rightW - 58;
         const chartH = Math.max(24, biasPanelH - 56);
-        biasPanel.append('line').attr('x1', chartX).attr('x2', chartX + chartW).attr('y1', chartY + chartH / 2).attr('y2', chartY + chartH / 2).style('stroke', 'rgba(116, 138, 170, 0.28)');
-        const bp = d3.path();
-        if (aes) {
-            const curve = (aesLive ? aesLive.curvePct : aes.diffusion.avg_curve_pct) || [];
-            // baseline (50%) reference line
-            biasPanel.append('line').attr('x1', chartX).attr('x2', chartX + chartW)
+        slot((c) => `${blockKey(c)}|${diffKey()}`, (g, c) => {
+            g.append('line').attr('x1', chartX).attr('x2', chartX + chartW).attr('y1', chartY + chartH / 2).attr('y2', chartY + chartH / 2)
+                .style('stroke', 'rgba(116, 138, 170, 0.28)');
+            if (!aes) return;
+            const curve = (c.aesLive ? c.aesLive.curvePct : aes.diffusion.avg_curve_pct) || [];
+            g.append('line').attr('x1', chartX).attr('x2', chartX + chartW)
                 .attr('y1', chartY + chartH * 0.1).attr('y2', chartY + chartH * 0.1)
                 .style('stroke', 'rgba(141, 220, 255, 0.35)').style('stroke-dasharray', '2,2');
+            const bp = d3.path();
             curve.forEach((pct, idx) => {
                 const x = chartX + (chartW / Math.max(1, curve.length - 1)) * idx;
                 const y = chartY + chartH - (Math.max(0, Math.min(100, pct)) / 100) * chartH * 1.8;
                 if (idx === 0) bp.moveTo(x, y);
                 else bp.lineTo(x, y);
-                biasPanel.append('circle').attr('cx', x).attr('cy', y).attr('r', 2).style('fill', pct >= 45 ? '#8effc8' : '#ff9a55');
+                g.append('circle').attr('cx', x).attr('cy', y).attr('r', 2).style('fill', pct >= 45 ? '#8effc8' : '#ff9a55');
             });
-            biasPanel.append('path').attr('d', bp.toString()).style('fill', 'none').style('stroke', '#8effc8').style('stroke-width', 1.5);
-        } else {
-            model.bestTrail.forEach((step, idx) => {
-                const x = chartX + (chartW / Math.max(1, model.bestTrail.length - 1)) * idx;
-                const y = chartY + chartH * 0.5 - Math.sin(idx * 0.8 + model.seed) * chartH * 0.2 - (step.bias / model.maxBias) * chartH * 0.28;
-                if (idx === 0) bp.moveTo(x, y);
-                else bp.lineTo(x, y);
-                biasPanel.append('circle').attr('cx', x).attr('cy', y).attr('r', 2).style('fill', idx > model.bestTrail.length * 0.55 ? '#ff9a55' : '#9d55ff');
-            });
-            biasPanel.append('path').attr('d', bp.toString()).style('fill', 'none').style('stroke', '#ff8655').style('stroke-width', 1.5);
-        }
+            g.append('path').attr('d', bp.toString()).style('fill', 'none').style('stroke', '#8effc8').style('stroke-width', 1.5);
+        });
 
         const diffW = Math.max(320, width * 0.33);
         const keyW = Math.max(320, width * 0.33);
-        const entropyW = width - margin * 2 - diffW - keyW - gap * 2;
-        const diffSubtitle = aesLive
-            ? `CLICK INPUT BYTES TO FLIP BITS · ${aesLive.flippedBits} FLIPPED -> ${aesLive.curve[aesLive.curve.length - 1]}/128 · CLICK A ROUND FOR ITS OPERATIONS`
-            : (aes ? `FLIP 1 BIT IN PLAINTEXT -> ${aes.diffusion.avalanche_curve[aes.diffusion.avalanche_curve.length - 1]}/128 BITS CHANGED` : 'FLIP 1 BIT IN PLAINTEXT -> OBSERVE PROPAGATION');
-        const diff = panel(margin, midY, diffW, midH, 'DIFFUSION & AVALANCHE VISUALIZATION', diffSubtitle);
+        const chainW = width - margin * 2 - diffW - keyW - gap * 2;
+        panel(margin, midY, diffW, midH, 'DIFFUSION & AVALANCHE VISUALIZATION');
         const cell = Math.max(5, Math.min(10, (diffW - 58) / 38));
-        const roundCap = Math.min(10, model.rounds + 1);
-        const pulse = 0.5 + 0.5 * Math.sin(this.activeAnimationTick * 0.18);
-        for (let round = 0; round < roundCap; round += 1) {
-            const gx = margin + 24 + (round % 5) * ((diffW - 48) / 5);
-            const gy = midY + 54 + Math.floor(round / 5) * ((midH - 78) / 2);
-            const grid = aesLive ? (aesLive.grids[round] || null) : (aes ? (aes.diffusion.avalanche_grids[round] || null) : null);
-            const changed = grid ? grid.reduce((s, v) => s + (v > 0 ? 1 : 0), 0) : 0;
-            const isInput = round === 0;
-            const canInspect = aesLive && round >= 1;
-            const labelTxt = grid ? (isInput ? `INPUT Δ · ${changed}/16` : `R${round} · ${changed}/16${canInspect ? ' ›' : ''}`) : `ROUND ${round}`;
-            if (canInspect) {
-                // Transparent hit rect: <text> only registers clicks on painted glyphs.
-                diff.append('rect').attr('x', gx - 4).attr('y', gy - 18).attr('width', 78).attr('height', 16)
-                    .style('fill', 'transparent').style('cursor', 'pointer')
-                    .on('click', () => this.openAesOpsOverlay(round));
-            }
-            diff.append('text').attr('x', gx).attr('y', gy - 8).style('font-family', 'Share Tech Mono, monospace').style('font-size', '7.5px')
-                .style('fill', isInput ? '#ffcf9a' : (canInspect ? '#a9c2e6' : '#8fa0b8'))
-                .style('cursor', canInspect ? 'pointer' : 'default')
-                .style('pointer-events', 'none')
-                .text(labelTxt);
-            if (grid) {
+        slot((c) => `${blockKey(c)}|${diffKey()}`, (g, c) => {
+            const aesLive = c.aesLive;
+            const src = c.labKernel ? `KERNEL BLOCK #${c.block.seq}` : 'FIPS VECTOR';
+            const subtitle = aesLive
+                ? `${src} · CLICK INPUT BYTES TO FLIP BITS · ${aesLive.flippedBits} FLIPPED → ${aesLive.curve[aesLive.curve.length - 1]}/128 · ROUND ›`
+                : (aes ? `FLIP 1 BIT IN PLAINTEXT → ${aes.diffusion.avalanche_curve[aes.diffusion.avalanche_curve.length - 1]}/128 BITS CHANGED` : 'loading the AES reference…');
+            fit(txt(g, margin + 10, midY + 34, subtitle, 9, '#8fa0b8'), diffW - 20);
+            if (!aes) return;
+            const pulse = 0.5 + 0.5 * Math.sin(this.activeAnimationTick * 0.18);
+            for (let round = 0; round < 10; round += 1) {
+                const gx = margin + 24 + (round % 5) * ((diffW - 48) / 5);
+                const gy = midY + 54 + Math.floor(round / 5) * ((midH - 78) / 2);
+                const grid = aesLive ? (aesLive.grids[round] || null) : (aes.diffusion.avalanche_grids[round] || null);
+                const changed = grid ? grid.reduce((s, v) => s + (v > 0 ? 1 : 0), 0) : 0;
+                const isInput = round === 0;
+                const canInspect = aesLive && round >= 1;
+                const labelTxt = grid ? (isInput ? `INPUT Δ · ${changed}/16` : `R${round} · ${changed}/16${canInspect ? ' ›' : ''}`) : `ROUND ${round}`;
+                if (canInspect) {
+                    // Transparent hit rect: <text> only registers clicks on painted glyphs.
+                    g.append('rect').attr('x', gx - 4).attr('y', gy - 18).attr('width', 78).attr('height', 16)
+                        .style('fill', 'transparent').style('cursor', 'pointer')
+                        .on('click', () => this.openAesOpsOverlay(round));
+                }
+                g.append('text').attr('x', gx).attr('y', gy - 8).style('font-family', mono).style('font-size', '7.5px')
+                    .style('fill', isInput ? '#ffcf9a' : (canInspect ? '#a9c2e6' : '#8fa0b8'))
+                    .style('cursor', canInspect ? 'pointer' : 'default')
+                    .style('pointer-events', 'none')
+                    .text(labelTxt);
+                if (!grid) continue;
                 // 4x4 AES state rendered as "balls"; radius/heat = bits flipped in that byte (0..8).
                 const stepX = cell * 2.0;
                 const stepY = cell * 1.8;
@@ -3499,7 +3942,7 @@ class CryptoSubsystemVisualization {
                         const on = bits > 0;
                         const rBall = on ? (cell * 0.42 + v * cell * 0.5) : cell * 0.3;
                         const ballOpacity = on ? (0.5 + v * 0.5) * (isInput ? 1 : (0.7 + 0.3 * pulse)) : 0.4;
-                        const ball = diff.append('circle')
+                        const ball = g.append('circle')
                             .attr('cx', cxp).attr('cy', cyp).attr('r', rBall)
                             .style('fill', on ? heatColor(v * 1.3 - 0.25) : 'rgba(120,140,170,0.14)')
                             .style('stroke', on ? 'rgba(255,190,130,0.6)' : 'rgba(120,140,170,0.28)')
@@ -3508,7 +3951,7 @@ class CryptoSubsystemVisualization {
                         // Forgiving transparent hit target so the tiny balls are
                         // easy to click (the visible circle can be < 3px radius).
                         const addHit = (handler, enter, leave) => {
-                            diff.append('circle')
+                            g.append('circle')
                                 .attr('cx', cxp).attr('cy', cyp).attr('r', Math.max(cell, rBall + 3))
                                 .style('fill', 'transparent')
                                 .style('cursor', 'pointer')
@@ -3538,35 +3981,20 @@ class CryptoSubsystemVisualization {
                         }
                     }
                 }
-            } else {
-                for (let a = 0; a < 6; a += 1) {
-                    for (let b = 0; b < 6; b += 1) {
-                        const v = Math.abs(Math.sin((model.seed + round * 13 + a * 5 + b) * 0.2));
-                        diff.append('circle').attr('cx', gx + b * cell * 1.6).attr('cy', gy + a * cell * 1.45).attr('r', cell * 0.42).style('fill', heatColor(v - 0.35)).style('opacity', 0.25 + v * 0.65);
-                    }
-                }
             }
-        }
-        if (aesLive) {
-            const resetG = diff.append('g').style('cursor', 'pointer').on('click', () => this.resetAesInputDiff());
-            resetG.append('rect').attr('x', margin + diffW - 78).attr('y', midY + 6).attr('width', 66).attr('height', 16)
-                .style('fill', 'transparent');
-            resetG.append('text').attr('x', margin + diffW - 14).attr('y', midY + 16).attr('text-anchor', 'end')
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px')
-                .style('pointer-events', 'none')
-                .style('fill', '#9fb6d4').text('[ reset Δ ]');
-        }
+            if (aesLive) {
+                const resetG = g.append('g').style('cursor', 'pointer').on('click', () => this.resetAesInputDiff());
+                resetG.append('rect').attr('x', margin + diffW - 78).attr('y', midY + 6).attr('width', 66).attr('height', 16)
+                    .style('fill', 'transparent');
+                resetG.append('text').attr('x', margin + diffW - 14).attr('y', midY + 16).attr('text-anchor', 'end')
+                    .style('font-family', mono).style('font-size', '8px')
+                    .style('pointer-events', 'none')
+                    .style('fill', '#9fb6d4').text('[ reset Δ ]');
+            }
+        });
 
         const keyX = margin + diffW + gap;
         const key = panel(keyX, midY, keyW, midH, 'KEY HYPOTHESIS SPACE (RANKING)');
-        const kcx = keyX + keyW * 0.5;
-        const kcy = midY + midH * 0.55;
-        const orbitSystem = key.append('g').attr('class', 'key-hypothesis-orbit-system');
-        const orbitSystemReverse = key.append('g').attr('class', 'key-hypothesis-orbit-system-reverse');
-        const bestKey = {
-            x: kcx + keyW * 0.23,
-            y: kcy - midH * 0.18
-        };
         if (aes) {
             const kr = aes.key_recovery;
             const ranking = Array.isArray(kr.ranking) ? kr.ranking : [];
@@ -3579,7 +4007,7 @@ class CryptoSubsystemVisualization {
             key.append('line').attr('x1', sx0).attr('x2', sx0 + sw).attr('y1', syBot).attr('y2', syBot)
                 .style('stroke', 'rgba(116,138,170,0.35)');
             key.append('text').attr('x', sx0).attr('y', syTop - 6)
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '7.5px')
+                .style('font-family', mono).style('font-size', '7.5px')
                 .style('fill', '#8fa0b8').text('|correlation| per key guess (0..255)');
             let bx = sx0;
             let by = syBot;
@@ -3595,7 +4023,7 @@ class CryptoSubsystemVisualization {
                     .style('filter', isTrue ? 'url(#crypto-line-glow)' : null);
             });
             key.append('text').attr('x', bx + 8).attr('y', by - 8)
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '8.5px')
+                .style('font-family', mono).style('font-size', '8.5px')
                 .style('fill', '#ffcf9a').text(`true key ${kr.true_key_hex} · rank #${kr.true_rank}`);
 
             // Convergence curve: true-key rank vs number of observed messages.
@@ -3605,7 +4033,7 @@ class CryptoSubsystemVisualization {
             const cyBot = midY + midH - 16;
             const chH = 22;
             key.append('text').attr('x', cx0).attr('y', cyBot - chH - 4)
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '7.5px')
+                .style('font-family', mono).style('font-size', '7.5px')
                 .style('fill', '#8fa0b8').text('true-key rank vs messages (converges to #1)');
             const cp = d3.path();
             conv.forEach((c, i) => {
@@ -3616,253 +4044,422 @@ class CryptoSubsystemVisualization {
                 key.append('circle').attr('cx', px).attr('cy', py).attr('r', Number(c.true_rank) === 1 ? 2.6 : 1.6)
                     .style('fill', Number(c.true_rank) === 1 ? '#8effc8' : '#ff9a55');
                 key.append('text').attr('x', px).attr('y', cyBot + 2).attr('text-anchor', 'middle')
-                    .style('font-family', 'Share Tech Mono, monospace').style('font-size', '6px')
+                    .style('font-family', mono).style('font-size', '6px')
                     .style('fill', '#6f8098').text(c.n);
             });
             key.append('path').attr('d', cp.toString()).style('fill', 'none').style('stroke', '#8effc8').style('stroke-width', 1.2);
-        }
-        if (!aes) {
-        for (let i = 0; i < 420; i += 1) {
-            const h = this.hashText(`${model.seed}-key-${i}`);
-            const angle = h * 0.018;
-            const rr = Math.min(keyW, midH) * (0.08 + ((h % 1000) / 1000) * 0.42);
-            const px = kcx + Math.cos(angle) * rr * 1.35;
-            const py = kcy + Math.sin(angle * 0.72) * rr * 0.55;
-            const v = Math.sin(h * 0.03);
-            key.append('circle').attr('cx', px).attr('cy', py).attr('r', Math.abs(v) > 0.92 ? 1.8 : 0.8).style('fill', heatColor(v)).style('opacity', 0.28 + Math.abs(v) * 0.38);
-        }
-        const spiral = d3.path();
-        for (let i = 0; i < 90; i += 1) {
-            const t = i / 8;
-            const r = 4 + t * 4.4;
-            const x = kcx + Math.cos(t) * r * 1.45;
-            const y = kcy + Math.sin(t) * r * 0.86;
-            if (i === 0) spiral.moveTo(x, y);
-            else spiral.lineTo(x, y);
-        }
-        key.append('path').attr('d', spiral.toString()).style('fill', 'none').style('stroke', '#ff6b55').style('stroke-width', 1.2).style('stroke-opacity', 0.72);
-        [0.22, 0.34, 0.47].forEach((scale, idx) => {
-            const rx = keyW * scale;
-            const ry = midH * (0.08 + idx * 0.055);
-            orbitSystem.append('ellipse')
-                .attr('cx', kcx)
-                .attr('cy', kcy)
-                .attr('rx', rx)
-                .attr('ry', ry)
-                .attr('transform', `rotate(${-18 + idx * 22}, ${kcx}, ${kcy})`)
-                .style('fill', 'none')
-                .style('stroke', idx === 0 ? '#ff875e' : '#6e58ff')
-                .style('stroke-width', 0.75)
-                .style('stroke-opacity', 0.28);
-        });
-        for (let i = 0; i < 18; i += 1) {
-            const h = this.hashText(`${model.seed}-orbit-${i}`);
-            const angle = (Math.PI * 2 * i) / 18;
-            const rx = keyW * (0.18 + (h % 100) / 420);
-            const ry = midH * (0.08 + ((h >> 3) % 100) / 900);
-            const x = kcx + Math.cos(angle) * rx;
-            const y = kcy + Math.sin(angle) * ry;
-            orbitSystem.append('circle')
-                .attr('cx', x)
-                .attr('cy', y)
-                .attr('r', i % 5 === 0 ? 2.6 : 1.5)
-                .style('fill', i % 5 === 0 ? '#ffad7a' : '#8f7dff')
-                .style('opacity', 0.45 + (i % 4) * 0.1)
-                .style('filter', i % 5 === 0 ? 'url(#crypto-line-glow)' : null);
-        }
-        for (let i = 0; i < 9; i += 1) {
-            const angle = (Math.PI * 2 * i) / 9;
-            const rx = keyW * 0.28;
-            const ry = midH * 0.12;
-            orbitSystemReverse.append('rect')
-                .attr('x', kcx + Math.cos(angle) * rx)
-                .attr('y', kcy + Math.sin(angle) * ry)
-                .attr('width', 4)
-                .attr('height', 4)
-                .attr('transform', `rotate(45, ${kcx + Math.cos(angle) * rx + 2}, ${kcy + Math.sin(angle) * ry + 2})`)
-                .style('fill', '#7ee7ff')
-                .style('opacity', 0.58);
-        }
-        this.animateKeyHypothesisOrbit(orbitSystem, kcx, kcy, tickId, 1);
-        this.animateKeyHypothesisOrbit(orbitSystemReverse, kcx, kcy, tickId, -1);
-        for (let i = 0; i < 3; i += 1) {
-            key.append('circle')
-                .attr('cx', bestKey.x)
-                .attr('cy', bestKey.y)
-                .attr('r', 10 + i * 8 + Math.sin(this.activeAnimationTick * 0.22 + i) * 2)
-                .style('fill', 'none')
-                .style('stroke', '#ffad7a')
-                .style('stroke-opacity', 0.34 - i * 0.08)
-                .style('filter', 'url(#crypto-line-glow)');
-        }
-        key.append('circle')
-            .attr('cx', bestKey.x)
-            .attr('cy', bestKey.y)
-            .attr('r', 4.6)
-            .style('fill', '#ffad7a')
-            .style('filter', 'url(#crypto-line-glow)');
-        key.append('line')
-            .attr('x1', kcx)
-            .attr('y1', kcy)
-            .attr('x2', bestKey.x)
-            .attr('y2', bestKey.y)
-            .style('stroke', '#ff6b55')
-            .style('stroke-width', 1)
-            .style('stroke-opacity', 0.72);
-        key.append('text').attr('x', bestKey.x + 12).attr('y', bestKey.y - 16).style('font-family', 'Share Tech Mono, monospace').style('font-size', '9px').style('fill', '#ffad7a').text('best hypothesis');
-        key.append('text').attr('x', bestKey.x + 12).attr('y', bestKey.y - 2).style('font-family', 'Share Tech Mono, monospace').style('font-size', '8.5px').style('fill', '#ffcf9a').text(`rank #1 | bias +${model.maxBias.toFixed(4)}`);
+        } else {
+            txt(key, keyX + 12, midY + 40, 'loading the key-recovery demo…', 9, '#8fa0b8');
         }
 
-        const entX = keyX + keyW + gap;
-        const ent = panel(entX, midY, entropyW, midH, 'ENTROPY COLLAPSE (SPIRAL VIEW)', 'FIBONACCI SPIRAL - ENTROPY REDUCTION OVER ROUNDS');
-        const ecx = entX + entropyW * 0.48;
-        const ecy = midY + midH * 0.55;
-        const ep = d3.path();
-        for (let i = 0; i < 190; i += 1) {
-            const t = i * 0.16;
-            const r = Math.min(entropyW, midH) * 0.42 * (1 - i / 205);
-            const x = ecx + Math.cos(t) * r;
-            const y = ecy + Math.sin(t) * r;
-            if (i === 0) ep.moveTo(x, y);
-            else ep.lineTo(x, y);
-        }
-        ent.append('path').attr('d', ep.toString()).style('fill', 'none').style('stroke', '#7557ff').style('stroke-width', 1.4).style('filter', 'url(#crypto-line-glow)');
-        for (let r = 0; r < 7; r += 1) {
-            ent.append('circle').attr('cx', ecx).attr('cy', ecy).attr('r', 10 + r * Math.min(entropyW, midH) * 0.055).style('fill', 'none').style('stroke', r < 2 ? '#ff7a44' : '#5968d8').style('stroke-opacity', 0.32);
-        }
-        const entPoolBits = Number(cryptoMetrics.entropy_pool_bits ?? entropyCloud.entropy_pool_bits ?? 0);
-        const entPoolSize = Number(cryptoMetrics.entropy_pool_size_bits ?? entropyCloud.entropy_pool_size_bits ?? 256) || 256;
-        const entPct = Math.max(0, Math.min(1, entPoolBits / entPoolSize));
-        const entMaxR = 10 + 6 * Math.min(entropyW, midH) * 0.055;
-        ent.append('circle')
-            .attr('cx', ecx).attr('cy', ecy)
-            .attr('r', 8 + entPct * (entMaxR - 8))
-            .style('fill', 'none')
-            .style('stroke', entPct > 0.5 ? '#8effc8' : '#ffcf7a')
-            .style('stroke-width', 2)
-            .style('stroke-opacity', 0.9)
-            .style('filter', 'url(#crypto-line-glow)');
-        [128, 96, 64, 32].forEach((bits, idx) => {
-            ent.append('text')
-                .attr('x', entX + entropyW - 48)
-                .attr('y', midY + 60 + idx * 28)
-                .style('font-family', 'Share Tech Mono, monospace')
-                .style('font-size', '8px')
-                .style('fill', idx < 2 ? '#8fdcff' : '#ffad7a')
-                .text(`${bits}b`);
+        // MODE CHAIN: the first blocks of the same message, as the kernel chained them.
+        const chainX = keyX + keyW + gap;
+        panel(chainX, midY, chainW, midH, 'MODE CHAIN · KERNEL OUTPUT BLOCK BY BLOCK');
+        slot((c) => blockKey(c), (g, c) => {
+            const b = c.block;
+            if (!b) {
+                txt(g, chainX + 12, midY + 40, 'no kernel sample to chain', 9, '#8fa0b8');
+                fit(txt(g, chainX + 12, midY + 56, sampleReason(c), 8.5, '#6f8098'), chainW - 24);
+                return;
+            }
+            fit(txt(g, chainX + 10, midY + 34, b.isXts
+                ? 'XTS  Ci = AES_K1(Pi ⊕ Ti) ⊕ Ti,  T0 = AES_K2(IV),  Ti+1 = Ti·α'
+                : 'CBC  Ci = AES_K(Pi ⊕ Ci-1),  C-1 = IV', 9, '#8fa0b8'), chainW - 20);
+            const rows = b.blocks;
+            let nb = 8;
+            if (chainW < 380) nb = 4;
+            else if (chainW >= 600) nb = 16;
+            const ch = 5.1;
+            const boxH = 16;
+            const top = midY + 52;
+            const rowH = Math.max(26, Math.min(40, (midH - 98) / Math.max(1, rows.length - 1)));
+            const xL = chainX + 12;
+            const xP = xL + 18;
+            const wP = 16 * ch + 8;
+            const xX = xP + wP + 16;
+            const xA = xX + 20;
+            const wA = 34;
+            const xX2 = xA + wA + 18;
+            const xC = b.isXts ? xX2 + 18 : xA + wA + 18;
+            const wC = (nb * 2 + nb / 4) * ch + 10;
+            const line = (x1, y1, x2, y2, color = 'rgba(122, 150, 190, 0.55)') => g.append('line')
+                .attr('x1', x1).attr('y1', y1).attr('x2', x2).attr('y2', y2).style('stroke', color).style('stroke-width', 1);
+            const xorAt = (cx, cy) => {
+                g.append('circle').attr('cx', cx).attr('cy', cy).attr('r', 5.5)
+                    .style('fill', 'rgba(8, 13, 20, 0.95)').style('stroke', '#8fdcff').style('stroke-width', 1);
+                line(cx - 5.5, cy, cx + 5.5, cy, '#8fdcff');
+                line(cx, cy - 5.5, cx, cy + 5.5, '#8fdcff');
+            };
+            const shortHex = (bytes) => `${bytes.slice(0, nb).map(hex2).join('').replace(/(.{8})(?=.)/g, '$1 ')}${nb < 16 ? '…' : ''}`;
+            rows.forEach((blk, i) => {
+                const y = top + i * rowH;
+                const cy = y + boxH / 2;
+                txt(g, xL, cy + 3, `P${i}`, 8, '#ffcf9a');
+                g.append('rect').attr('x', xP).attr('y', y).attr('width', wP).attr('height', boxH).attr('rx', 2)
+                    .style('fill', 'rgba(255, 207, 154, 0.06)').style('stroke', 'rgba(255, 207, 154, 0.45)').style('stroke-width', 0.8);
+                txt(g, xP + 4, cy + 3, ascii(blk.p), 8.5, '#ffe2bf').style('white-space', 'pre');
+                line(xP + wP, cy, xX - 5.5, cy);
+                xorAt(xX, cy);
+                line(xX + 5.5, cy, xA, cy);
+                g.append('rect').attr('x', xA).attr('y', y).attr('width', wA).attr('height', boxH).attr('rx', 2)
+                    .style('fill', 'rgba(150, 170, 205, 0.1)').style('stroke', 'rgba(183, 195, 211, 0.6)').style('stroke-width', 0.8);
+                txt(g, xA + wA / 2, cy + 3, 'AES', 8, '#d0dae8', 'middle');
+                let outX = xA + wA;
+                if (b.isXts) {
+                    line(outX, cy, xX2 - 5.5, cy);
+                    xorAt(xX2, cy);
+                    txt(g, xX, y - 3, `T${i}`, 7, '#8fdcff', 'middle');
+                    txt(g, xX2, y - 3, `T${i}`, 7, '#8fdcff', 'middle');
+                    outX = xX2 + 5.5;
+                } else if (i === 0) {
+                    line(xX, y - 6, xX, cy - 5.5, '#8fdcff');
+                    txt(g, xX, y - 8, 'IV', 7, '#8fdcff', 'middle');
+                }
+                line(outX, cy, xC, cy);
+                g.append('rect').attr('x', xC).attr('y', y).attr('width', wC).attr('height', boxH).attr('rx', 2)
+                    .style('fill', 'rgba(142, 255, 200, 0.06)').style('stroke', 'rgba(142, 255, 200, 0.5)').style('stroke-width', 0.8);
+                txt(g, xC + 5, cy + 3, shortHex(blk.kernel), 8.5, '#c8f5e0');
+                txt(g, xC + wC + 6, cy + 3.5, blk.ok ? '✓' : '✗', 10, blk.ok ? '#8effc8' : '#ffcf7a');
+                txt(g, xC + wC + 18, cy + 3, `C${i}`, 8, '#8effc8');
+                if (!b.isXts && i < rows.length - 1) {
+                    const midGap = y + boxH + (rowH - boxH) / 2;
+                    const cxm = xC + wC / 2;
+                    g.append('path').attr('d', `M${cxm},${y + boxH} V${midGap} H${xX} V${y + rowH + boxH / 2 - 5.5}`)
+                        .style('fill', 'none').style('stroke', 'rgba(142, 255, 200, 0.45)').style('stroke-width', 1);
+                }
+                const hit = g.append('rect').attr('x', chainX + 4).attr('y', y - 4).attr('width', chainW - 8).attr('height', boxH + 8)
+                    .style('fill', 'transparent').style('cursor', 'crosshair');
+                tipOn(hit, [
+                    `block ${i} of ${Math.floor(b.bytes / 16)}`,
+                    `P${i}       ${hexs(blk.p)}`,
+                    `${b.isXts ? `T${i}` : (i === 0 ? 'IV' : `C${i - 1}`)}${' '.repeat(b.isXts || i === 0 ? 7 : 6)}${hexs(blk.mask)}`,
+                    `AES in   ${hexs(blk.aesIn)}`,
+                    `kernel   ${hexs(blk.kernel)}`,
+                    `page     ${hexs(blk.ref)} ${blk.ok ? '✓' : '✗'}`
+                ]);
+            });
+            const ok = rows.filter((r) => r.ok).length;
+            fit(txt(g, chainX + 10, midY + midH - 12,
+                `${ok}/${rows.length} blocks byte-identical to the kernel output · ${fmtBytes(b.bytes)} = ${Math.floor(b.bytes / 16)} blocks`,
+                8, ok === rows.length ? '#8effc8' : '#ffcf7a'), chainW - 20);
         });
-        ent.append('text')
-            .attr('x', entX + 14)
-            .attr('y', midY + midH - 16)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '8.5px')
-            .style('fill', entPct > 0.5 ? '#8effc8' : '#ffcf7a')
-            .text(`live pool: ${Math.round(entPct * 100)}% (${entPoolBits}/${entPoolSize}b) | crng ${String(cryptoMetrics.crng_state || entropyCloud.crng_state || 'n/a')}`);
 
         const bottomPanels = [
             [margin, bottomY, width * 0.56 - margin, bottomH, 'KERNEL CRYPTO METRICS'],
             [width * 0.56 + gap, bottomY, width * 0.22, bottomH, 'ACTIVE ALGORITHMS (LIVE)'],
             [width * 0.78 + gap * 2, bottomY, width * 0.22 - margin * 2, bottomH, 'EVENT LOG (CRYPTO)']
         ];
-        const metrics = panel(...bottomPanels[0]);
-        const mPoolBits = Number(cryptoMetrics.entropy_pool_bits ?? entropyCloud.entropy_pool_bits ?? 0);
-        const mPoolSize = Number(cryptoMetrics.entropy_pool_size_bits ?? entropyCloud.entropy_pool_size_bits ?? 256) || 256;
-        const mRngHealth = cryptoMetrics.rng_health || (String(entropyCloud.crng_state || '').toLowerCase() === 'ready' ? 'good' : 'warming');
-        const mAesNi = cryptoMetrics.aes_ni_status || (cpuFlags.aes_ni ? 'available' : 'n/a');
-        const mLatency = (cryptoMetrics.latency_ms != null) ? `${Number(cryptoMetrics.latency_ms).toFixed(2)} ms` : 'n/a';
-        const mNet = (cryptoMetrics.net_mb_s != null) ? `${Number(cryptoMetrics.net_mb_s).toFixed(2)} MB/s` : 'n/a';
-        const mOps = (cryptoMetrics.ops_per_sec ?? metaAll.ops_per_sec);
-        const kOpsAvail = !!cryptoMetrics.kernel_ops_available;
-        const kOps = cryptoMetrics.kernel_ops_per_sec;
-        const kMb = cryptoMetrics.kernel_mb_s;
-        const metricItems = [
-            ['entropy pool', `${mPoolBits}/${mPoolSize} b`, '#8fdcff'],
-            ['rng health', mRngHealth, mRngHealth === 'good' ? '#8effc8' : '#ffcf8d'],
-            ['aes-ni', mAesNi, mAesNi === 'active' ? '#9dffca' : (mAesNi === 'available' ? '#8fdcff' : '#d6e3f4')],
-            ['crypto latency', mLatency, kOpsAvail ? '#9dffca' : '#d6e3f4'],
-            [kOpsAvail ? 'kernel throughput' : 'net throughput',
-                (kOpsAvail && kMb != null) ? `${Number(kMb).toFixed(2)} MB/s` : mNet,
-                kOpsAvail ? '#9dffca' : '#d6e3f4'],
-            [kOpsAvail ? 'kernel ops/s' : 'crypto ops/s',
-                (kOpsAvail && kOps != null) ? `${Number(kOps).toFixed(0)}` : ((mOps != null) ? `${Number(mOps).toFixed(0)}` : 'n/a'),
-                '#ffcf8d']
-        ];
+        panel(...bottomPanels[0]);
         const metricsPanelX = bottomPanels[0][0];
         const metricsPanelW = bottomPanels[0][2];
-        metrics.append('text')
-            .attr('x', metricsPanelX + metricsPanelW - 12)
-            .attr('y', bottomY + 15)
-            .attr('text-anchor', 'end')
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '8px')
-            .style('fill', kOpsAvail ? '#9dffca' : '#8fa0b8')
-            .text(kOpsAvail ? 'live: kprobe (kernel)' : 'source: heuristic');
-        metricItems.forEach((m, idx) => {
-            const x = margin + 14 + idx * ((width * 0.56 - 44) / metricItems.length);
-            metrics.append('text').attr('x', x).attr('y', bottomY + 38).style('font-family', 'Share Tech Mono, monospace').style('font-size', '8.5px').style('fill', '#8fa0b8').text(m[0]);
-            metrics.append('text').attr('x', x).attr('y', bottomY + 56).style('font-family', 'Share Tech Mono, monospace').style('font-size', '10px').style('fill', m[2]).text(m[1]);
-            spark(metrics, x, bottomY + 66, 58, Math.max(12, bottomH - 78), model.seed + idx * 9, m[2]);
+        const spark = (g, x, y, w, h, values, color) => {
+            const v = values.filter((n) => Number.isFinite(n));
+            if (v.length < 2) return;
+            const lo = Math.min(...v);
+            const hi = Math.max(...v);
+            const step = w / (v.length - 1);
+            const p = d3.path();
+            v.forEach((val, i) => {
+                const px = x + step * i;
+                const py = hi === lo ? y + h * 0.5 : y + h - ((val - lo) / (hi - lo)) * h;
+                if (i === 0) p.moveTo(px, py);
+                else p.lineTo(px, py);
+            });
+            g.append('path').attr('d', p.toString()).style('fill', 'none').style('stroke', color)
+                .style('stroke-width', 1).style('stroke-opacity', 0.82);
+        };
+        const driverName = (d) => String(d || '?').replace(/^cryptd\(/, '').replace(/\)$/, '').replace(/^_+/, '');
+        const driverColor = (d) => {
+            const n = driverName(d);
+            if (/aes|gcm|xts|ctr|cbc/.test(n)) return '#8fdcff';
+            if (/sha|blake|md5|crc|ghash|poly/.test(n)) return '#9dffca';
+            return '#ffcf8d';
+        };
+        const tileTone = (t) => this.historyTileTone(t);
+        const opShort = {
+            skcipher_encrypt: 'encrypt', skcipher_decrypt: 'decrypt', aead_encrypt: 'aead enc', aead_decrypt: 'aead dec', ahash: 'hash', shash: 'hash'
+        };
+        const opCall = {
+            skcipher_encrypt: 'crypto_skcipher_encrypt()', skcipher_decrypt: 'crypto_skcipher_decrypt()',
+            aead_encrypt: 'crypto_aead_encrypt()', aead_decrypt: 'crypto_aead_decrypt()',
+            ahash: 'crypto_ahash_digest/update()', shash: 'crypto_shash_digest()'
+        };
+        const median = (vals) => {
+            const v = vals.filter(Number.isFinite).sort((a, b) => a - b);
+            if (!v.length) return null;
+            const mid = v.length >> 1;
+            return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+        };
+        const driverRows = (c) => {
+            if (!c.kernelOps.available) return [];
+            return (Array.isArray(c.kernelOps.by_driver) ? c.kernelOps.by_driver : []).map((r) => {
+                const speed = this.kernelDriverSpeed(r);
+                if (speed == null) return null;
+                const hist = this.driverHistory.get(`${r.op}|${r.driver}`) || [];
+                const speeds = hist.map((h) => h.speed);
+                return {
+                    r, speed, hist, name: driverName(r.driver),
+                    med: speeds.length >= 5 ? median(speeds) : speed,
+                    peak: speeds.length ? Math.max(speed, ...speeds) : speed,
+                    low: speeds.length ? Math.min(speed, ...speeds) : speed
+                };
+            }).filter(Boolean).sort((a, b) => b.med - a.med);
+        };
+        // Each line explains a ratio measured here; the reason is only given when the
+        // measurement points the way the reason predicts.
+        const driverInsights = (rows) => {
+            const out = [];
+            const find = (re) => rows.find((d) => re.test(d.name) && d.hist.length >= 5);
+            const xts = find(/^xts-aes/);
+            const cbc = find(/^cbc-aes/);
+            if (xts && cbc && xts.r.op === cbc.r.op) {
+                const k = xts.med / cbc.med;
+                out.push(k >= 1.3
+                    ? `XTS ×${k.toFixed(1)} vs CBC: CBC encryption chains each block to the previous ciphertext; XTS blocks are independent, so AES-NI overlaps them`
+                    : `XTS / CBC ×${k.toFixed(1)} per byte`);
+            }
+            const s512 = find(/^sha512/);
+            const s256 = find(/^sha256/);
+            if (s512 && s256) {
+                const k = s512.med / s256.med;
+                const ni = /-ni$/.test(s256.name);
+                if (k >= 1.15 && !ni) out.push(`SHA-512 ×${k.toFixed(1)} vs SHA-256 per byte: ${s256.name}, no SHA-NI; SHA-512 runs 80 rounds per 128 B, SHA-256 64 per 64 B`);
+                else if (1 / k >= 1.15 && ni) out.push(`SHA-256 ×${(1 / k).toFixed(1)} vs SHA-512 per byte: ${s256.name} runs on the SHA-NI instructions, ${s512.name} does not`);
+                else out.push(`SHA-512 / SHA-256 ×${k.toFixed(1)} per byte`);
+            }
+            if (!out.length && rows.length >= 2 && rows[rows.length - 1].med > 0) {
+                const a = rows[0];
+                const b = rows[rows.length - 1];
+                out.push(`${a.name} ×${(a.med / b.med).toFixed(1)} vs ${b.name} per byte`);
+            }
+            return out;
+        };
+        const drawDriverRace = (g, c, rows) => {
+            const m = c.metrics;
+            const ec = c.entropyCloud;
+            const x0 = metricsPanelX + 14;
+            const x1 = metricsPanelX + metricsPanelW - 14;
+            const innerW = x1 - x0;
+            const windowS = Number(c.kernelOps.window_s) || 1.5;
+            const spanMs = rows.reduce((acc, d) => Math.max(acc, d.hist.length > 1 ? d.hist[d.hist.length - 1].t - d.hist[0].t : 0), 0);
+            const span = Math.round(spanMs / 1000);
+            txt(g, metricsPanelX + metricsPanelW - 12, bottomY + 15,
+                `live: kprobe · ${windowS} s windows${span ? ` · last ${span} s` : ''}`, 8, '#9dffca', 'end');
+
+            const poolBits = Number(m.entropy_pool_bits ?? ec.entropy_pool_bits ?? 0);
+            const poolSize = Number(m.entropy_pool_size_bits ?? ec.entropy_pool_size_bits ?? 256) || 256;
+            const line = g.append('text').attr('x', x0).attr('y', bottomY + 34)
+                .style('font-family', mono).style('font-size', '8.5px');
+            [
+                ['entropy ', '#6f8098'], [`${poolBits}/${poolSize} b`, '#8fdcff'],
+                [' · crng ', '#6f8098'], [String(m.crng_state || ec.crng_state || 'n/a'), '#8effc8'],
+                [' · aes-ni ', '#6f8098'], [String(m.aes_ni_status || (cpuFlags.aes_ni ? 'available' : 'n/a')), '#9dffca'],
+                [' · all drivers ', '#6f8098'], [`${fmtNum(m.kernel_ops_per_sec)} ops/s`, '#ffcf8d'],
+                [' · ', '#6f8098'], [`${fmtNum(m.kernel_mb_s, 2)} MB/s`, '#ffcf8d']
+            ].forEach(([s, color]) => line.append('tspan').style('fill', color).text(s));
+            fit(line, innerW);
+
+            const nameW = Math.min(150, Math.max(118, innerW * 0.2));
+            const barX = x0 + nameW;
+            const barW = Math.max(96, Math.min(300, innerW * 0.32));
+            const speedX = barX + barW + 8;
+            const sparkX = speedX + 66;
+            const sparkW = x1 - sparkX;
+            const insights = driverInsights(rows);
+            const top = bottomY + 58;
+            const bottom = bottomY + bottomH - 8;
+            let shown = insights.length;
+            const rowSpace = (n) => (bottom - n * 13 - (n ? 4 : 0) - top);
+            while (shown > 0 && rowSpace(shown) / Math.min(rows.length, 4) < 22) shown -= 1;
+            const space = rowSpace(shown);
+            const maxRows = Math.max(1, Math.floor(space / 16));
+            const list = rows.slice(0, maxRows);
+            const rh = Math.min(44, space / list.length);
+            const compact = rh < 24;
+            fit(txt(g, x0, bottomY + 48, 'driver · avg call', 7.5, '#6f8098'), nameW - 8);
+            fit(txt(g, barX, bottomY + 48, 'speed = bytes ÷ kernel time · tick = median', 7.5, '#6f8098'), sparkX - barX - 10);
+            const tileGap = 1.5;
+            const tileCols = sparkW >= 50 ? Math.min(this.kernelHistoryMax, Math.floor((sparkW + tileGap) / (7 + tileGap))) : 0;
+            const tileW = tileCols ? (sparkW - tileGap * (tileCols - 1)) / tileCols : 0;
+            if (tileCols) {
+                const more = rows.length > list.length ? ` · +${rows.length - list.length} more` : '';
+                fit(txt(g, x1, bottomY + 48, `tile = ${windowS} s · brighter = faster${more}`, 7.5, '#6f8098', 'end'), sparkW);
+                g.append('defs').append('filter').attr('id', 'aesTileSoft')
+                    .append('feGaussianBlur').attr('stdDeviation', 0.6);
+            }
+
+            const scale = Math.max(...rows.map((d) => d.peak)) || 1;
+            list.forEach((d, i) => {
+                const cy = top + rh * i + rh / 2;
+                const color = driverColor(d.r.driver);
+                const r = d.r;
+                const kib = Math.round(Number(r.bytes) / Math.max(1, Number(r.ops)) / 1024);
+                if (compact) {
+                    fit(txt(g, x0, cy + 3, d.name, 9, '#d2dce9'), nameW - 8);
+                } else {
+                    fit(txt(g, x0, cy - 2, d.name, 9.5, '#d2dce9'), nameW - 8);
+                    fit(txt(g, x0, cy + 10, `${opShort[r.op] || r.op} · ${fmtNum(r.avg_lat_us, 1)} µs / ${kib} KiB`, 7.5, '#7f90a8'), nameW - 8);
+                }
+                g.append('rect').attr('x', barX).attr('y', cy - 4).attr('width', barW).attr('height', 7)
+                    .style('fill', 'rgba(143, 220, 255, 0.05)').style('stroke', 'rgba(143, 220, 255, 0.16)').style('stroke-width', 0.6);
+                g.append('rect').attr('x', barX).attr('y', cy - 4).attr('width', Math.max(1.5, (barW * d.speed) / scale)).attr('height', 7)
+                    .style('fill', color).style('fill-opacity', 0.62);
+                const mx = barX + (barW * d.med) / scale;
+                g.append('line').attr('x1', mx).attr('x2', mx).attr('y1', cy - 7).attr('y2', cy + 6)
+                    .style('stroke', '#dfe8f7').style('stroke-width', 1).style('stroke-opacity', 0.7);
+                txt(g, speedX, cy + 3, `${d.speed.toFixed(2)} GB/s`, compact ? 8.5 : 9.5, color);
+                // Newest window on the right; tone = rank of the window's speed among this
+                // row's tiles, since most windows sit within a few % of the best one.
+                const tiles = d.hist.slice(-tileCols);
+                const offset = tileCols - tiles.length;
+                const th = Math.max(8, Math.min(26, rh - (compact ? 5 : 10)));
+                if (tileCols) {
+                    const sorted = tiles.map((h) => h.speed).sort((a, b) => a - b);
+                    const rank = (v) => (sorted.length > 1 ? sorted.indexOf(v) / (sorted.length - 1) : 1);
+                    const tg = g.append('g').attr('filter', 'url(#aesTileSoft)');
+                    for (let k = 0; k < tileCols; k += 1) {
+                        const h = k >= offset ? tiles[k - offset] : null;
+                        tg.append('rect').attr('x', sparkX + k * (tileW + tileGap)).attr('y', cy - th / 2)
+                            .attr('width', tileW).attr('height', th)
+                            .style('fill', h ? tileTone(rank(h.speed)) : 'rgba(214, 188, 108, 0.05)')
+                            .style('fill-opacity', h ? 0.78 : 1);
+                    }
+                    if (tiles.length) {
+                        g.append('rect').attr('x', sparkX + (tileCols - 1) * (tileW + tileGap) - 0.5).attr('y', cy - th / 2 - 0.5)
+                            .attr('width', tileW + 1).attr('height', th + 1)
+                            .style('fill', 'none').style('stroke', '#dfe8f7').style('stroke-opacity', 0.55).style('stroke-width', 0.8);
+                    }
+                }
+                const hit = g.append('rect').attr('x', x0 - 6).attr('y', cy - rh / 2).attr('width', innerW + 12).attr('height', rh)
+                    .style('fill', 'transparent').style('cursor', 'crosshair');
+                const tileAt = (event) => {
+                    if (!tileCols) return null;
+                    const [px] = d3.pointer(event, hit.node());
+                    const k = Math.floor((px - sparkX) / (tileW + tileGap));
+                    return px >= sparkX && k >= offset && k < tileCols ? tiles[k - offset] : null;
+                };
+                const rowTip = (event) => {
+                    const speeds = d.hist.map((h) => h.speed);
+                    const tile = tileAt(event);
+                    const head = tile ? [
+                        `tile ${Math.round((Date.now() - tile.t) / 1000)} s ago: ${tile.speed.toFixed(2)} GB/s · ${Math.round((100 * tile.speed) / d.peak)}% of the best window · ${fmtNum(tile.lat, 1)} µs/op`,
+                        `tone = rank among the ${tiles.length} tiles of this row, darkest = slowest`,
+                        ''
+                    ] : [];
+                    return [
+                        ...head,
+                        `${r.driver} · ${r.op}`,
+                        `this ${windowS} s window: ${r.ops} ops · ${fmtBytes(Number(r.bytes))} · ${fmtNum(r.avg_lat_us, 2)} µs/op inside ${opCall[r.op] || r.op}`,
+                        `speed    ${d.speed.toFixed(2)} GB/s  (10⁹ B/s, kernel time only, no syscall or copy)`,
+                        speeds.length >= 2
+                            ? `last ${speeds.length} windows: min ${d.low.toFixed(2)} · median ${d.med.toFixed(2)} · max ${d.peak.toFixed(2)} GB/s`
+                            : 'history fills in as windows arrive',
+                        `since collector start: ${Number(r.total_ops || 0).toLocaleString('en-US')} ops`
+                    ];
+                };
+                hit.on('mouseenter mousemove', (event) => showAnalysisTip(rowTip(event), event))
+                    .on('mouseleave', () => this.hideHoverCard());
+            });
+            insights.slice(0, shown).forEach((s, i) => {
+                fit(txt(g, x0, bottom - (shown - 1 - i) * 13, s, 8, '#9cabc0'), innerW);
+            });
+        };
+        slot(null, (g, c) => {
+            const rows = driverRows(c);
+            if (rows.length) {
+                drawDriverRace(g, c, rows);
+                return;
+            }
+            const m = c.metrics;
+            const ec = c.entropyCloud;
+            const poolBits = Number(m.entropy_pool_bits ?? ec.entropy_pool_bits ?? 0);
+            const poolSize = Number(m.entropy_pool_size_bits ?? ec.entropy_pool_size_bits ?? 256) || 256;
+            const rngHealth = m.rng_health || (String(ec.crng_state || '').toLowerCase() === 'ready' ? 'good' : 'warming');
+            const aesNi = m.aes_ni_status || (cpuFlags.aes_ni ? 'available' : 'n/a');
+            const kOpsAvail = !!m.kernel_ops_available;
+            const lat = m.latency_ms != null ? Number(m.latency_ms) : null;
+            const latText = lat == null ? 'n/a' : (lat < 1 ? `${(lat * 1000).toFixed(1)} µs` : `${lat.toFixed(2)} ms`);
+            const items = [
+                ['entropy pool', `${poolBits}/${poolSize} b`, '#8fdcff', 'entropy'],
+                ['rng health', rngHealth, rngHealth === 'good' ? '#8effc8' : '#ffcf8d', null, `crng ${m.crng_state || ec.crng_state || 'n/a'}`],
+                ['aes-ni', aesNi, aesNi === 'active' ? '#9dffca' : (aesNi === 'available' ? '#8fdcff' : '#d6e3f4'), null, `cpu: ${cpuFlagText}`],
+                ['crypto latency', latText, kOpsAvail ? '#9dffca' : '#d6e3f4', 'lat'],
+                [kOpsAvail ? 'kernel throughput' : 'net throughput',
+                    `${fmtNum(kOpsAvail ? m.kernel_mb_s : m.net_mb_s, 2)} MB/s`, kOpsAvail ? '#9dffca' : '#d6e3f4', kOpsAvail ? 'kmb' : 'net'],
+                [kOpsAvail ? 'kernel ops/s' : 'crypto ops/s',
+                    fmtNum(kOpsAvail ? m.kernel_ops_per_sec : (m.ops_per_sec ?? c.meta.ops_per_sec)), '#ffcf8d', kOpsAvail ? 'kops' : 'ops']
+            ];
+            const hist = this.kernelHistory;
+            const span = hist.length > 1 ? Math.round((hist[hist.length - 1].t - hist[0].t) / 1000) : 0;
+            txt(g, metricsPanelX + metricsPanelW - 12, bottomY + 15,
+                `${kOpsAvail ? 'live: kprobe (kernel)' : 'source: heuristic'}${span ? ` · last ${span} s` : ''}`,
+                8, kOpsAvail ? '#9dffca' : '#8fa0b8', 'end');
+            const colW = (width * 0.56 - 44) / items.length;
+            const sparkH = Math.max(12, bottomH - 78);
+            items.forEach(([label, value, color, series, note], idx) => {
+                const x = margin + 14 + idx * colW;
+                txt(g, x, bottomY + 38, label, 8.5, '#8fa0b8');
+                fit(txt(g, x, bottomY + 56, value, 10, color), colW - 10);
+                if (series) spark(g, x, bottomY + 66, Math.min(110, colW - 14), sparkH, hist.map((h) => h[series]), color);
+                else if (note) fit(txt(g, x, bottomY + 72, note, 7.5, '#6f8098'), colW - 10);
+            });
         });
-        const algos = panel(...bottomPanels[1]);
+
+        panel(...bottomPanels[1]);
         const algoBaseX = width * 0.56 + gap;
         const algoPanelW = width * 0.22;
-        const algoRows = activeAlgorithms.length
-            ? activeAlgorithms.slice(0, 3)
-            : [
-                { family: 'AES', driver: 'aesni-intel', status: 'selected', source: 'kernel' },
-                { family: 'ChaCha20', driver: 'chacha20-neon', status: 'selected', source: 'kernel' },
-                { family: 'SHA-2', driver: 'sha256-avx2', status: 'selected', source: 'kernel' }
-            ];
-        algoRows.forEach((a, idx) => {
-            const rowY = bottomY + 40 + idx * Math.max(26, (bottomH - 46) / algoRows.length);
-            const isReal = String(a.source || '') === 'kernel';
-            algos.append('text').attr('x', algoBaseX + 14).attr('y', rowY)
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '9.5px').style('fill', '#d2dce9')
-                .text(String(a.family || '').slice(0, 12));
-            algos.append('text').attr('x', algoBaseX + 14).attr('y', rowY + 12)
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px')
-                .style('fill', isReal ? '#86e0c0' : '#8fa0b8')
-                .text(String(a.driver || 'n/a').slice(0, 22));
-            const isExecuting = a.status === 'executing';
-            const statusLabel = isExecuting
-                ? `${Math.round(Number(a.observed_ops_per_sec) || 0)}/s`
-                : String(a.status || 'active');
-            const statusColor = isExecuting ? '#9dffca' : (a.status === 'selected' ? '#ffcf7a' : '#8effc8');
-            algos.append('text').attr('x', algoBaseX + algoPanelW - 12).attr('y', rowY).attr('text-anchor', 'end')
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px')
-                .style('fill', statusColor)
-                .text(statusLabel);
-            if (isExecuting) {
-                algos.append('text').attr('x', algoBaseX + algoPanelW - 12).attr('y', rowY + 11).attr('text-anchor', 'end')
-                    .style('font-family', 'Share Tech Mono, monospace').style('font-size', '7px').style('fill', '#6fae92')
-                    .text('executing');
-            }
+        slot(null, (g, c) => {
+            const algoRows = c.activeAlgorithms.slice(0, 3);
+            if (!algoRows.length) txt(g, algoBaseX + 14, bottomY + 40, 'no /proc/crypto data', 9, '#8fa0b8');
+            algoRows.forEach((a, idx) => {
+                const rowY = bottomY + 40 + idx * Math.max(26, (bottomH - 46) / algoRows.length);
+                const isReal = String(a.source || '') === 'kernel';
+                txt(g, algoBaseX + 14, rowY, String(a.family || '').slice(0, 12), 9.5, '#d2dce9');
+                txt(g, algoBaseX + 14, rowY + 12, String(a.driver || 'n/a').slice(0, 22), 8, isReal ? '#86e0c0' : '#8fa0b8');
+                const isExecuting = a.status === 'executing';
+                const statusLabel = isExecuting ? `${Math.round(Number(a.observed_ops_per_sec) || 0)}/s` : String(a.status || 'active');
+                const statusColor = isExecuting ? '#9dffca' : (a.status === 'selected' ? '#ffcf7a' : '#8effc8');
+                txt(g, algoBaseX + algoPanelW - 12, rowY, statusLabel, 8, statusColor, 'end');
+                if (isExecuting) txt(g, algoBaseX + algoPanelW - 12, rowY + 11, 'executing', 7, '#6fae92', 'end');
+            });
         });
-        const log = panel(...bottomPanels[2]);
+
+        panel(...bottomPanels[2]);
         const logBaseX = width * 0.78 + gap * 2;
-        const tagColor = (tag) => {
-            const t = String(tag || '').toLowerCase();
+        const logW = width * 0.22 - margin * 2;
+        const tagColor = (e) => {
+            const t = String(e.tag || '').toLowerCase();
+            if (t === 'af_alg') return e.ok ? '#8effc8' : '#ffcf7a';
             if (t === 'random') return '#8fdcff';
             if (t === 'flows') return '#ffcf7a';
             if (t === 'offload') return '#9dffca';
             if (t === 'aes' || t === 'sha-2' || t === 'chacha20') return '#c9b6ff';
             return '#9fb0c7';
         };
-        const logRows = eventLog.length
-            ? eventLog.slice(0, 8)
-            : [
-                { ts: '', tag: 'crypto', msg: 'crypto telemetry online' },
-                { ts: '', tag: model.request.toLowerCase(), msg: `${model.selectedDriver}: selected` }
-            ];
-        const logStep = Math.max(13, Math.min(16, (bottomH - 30) / Math.max(logRows.length, 1)));
-        logRows.forEach((e, idx) => {
-            const prefix = e.ts ? `[${e.ts}] ` : '';
-            const line = `${prefix}${e.tag ? e.tag + ': ' : ''}${e.msg || ''}`;
-            log.append('text').attr('x', logBaseX + 12).attr('y', bottomY + 38 + idx * logStep)
-                .style('font-family', 'Share Tech Mono, monospace').style('font-size', '8px')
-                .style('fill', tagColor(e.tag))
-                .text(line.slice(0, 46));
+        slot(null, (g, c) => {
+            const rows = this.kernelSampleLog.slice(0, 4).concat(c.eventLog).slice(0, 8);
+            if (!rows.length) rows.push({ ts: '', tag: 'crypto', msg: 'crypto telemetry online' });
+            const logStep = Math.max(13, Math.min(16, (bottomH - 30) / Math.max(rows.length, 1)));
+            rows.forEach((e, idx) => {
+                const prefix = e.ts ? `[${e.ts}] ` : '';
+                const s = `${prefix}${e.tag ? `${e.tag}: ` : ''}${e.msg || ''}`;
+                fit(txt(g, logBaseX + 12, bottomY + 38 + idx * logStep, s, 8, tagColor(e)), logW - 20);
+            });
         });
+
+        const ctx0 = makeCtx(payload);
+        slots.forEach((s) => {
+            s.lastKey = s.key ? s.key(ctx0) : null;
+            s.draw(s.g, ctx0);
+        });
+        this._aesLive = { tickId, slots, makeCtx };
+        this._aesHoldRects = [
+            { x: centerX, y: topY, w: centerW, h: topH },
+            { x: centerX + centerW + gap, y: biasPanelY, w: rightW, h: biasPanelH },
+            { x: margin, y: midY, w: diffW, h: midH },
+            { x: chainX, y: midY, w: chainW, h: midH }
+        ];
+        this.bindAesHoldTracking();
     }
 
     drawLinearAnalysisView(layer, payload, width, height, tickId) {
@@ -4207,6 +4804,19 @@ class CryptoSubsystemVisualization {
                     { sym: 'SIMD ChaCha', title: '4 · IMPLEMENTATION', body: 'arch SIMD helpers when available<br><span style="color:#8d99a7;font-size:10px;">same stream cipher family as WireGuard</span>' },
                     { sym: 'reuse across kernel', title: '5 · MAGIC', body: 'one primitive · many consumers<br><span style="color:#8d99a7;font-size:10px;">VPN AEAD and RNG share ChaCha DNA</span>' }
                 ]
+            },
+            fs_csum: {
+                title: 'ext4/jbd2 → CRYPTO TRANSLATION',
+                tagline: 'every metadata block carries a checksum — the busiest crypto API client on most hosts',
+                ghost: 'ext4_inode_csum()',
+                accent: 'rgba(150,255,190,0.4)',
+                steps: [
+                    { sym: 'ext4_inode_csum / jbd2_commit_block_csum', title: '1 · CONSUMER', body: 'inodes, bitmaps, extents and journal blocks are checksummed<br><span style="color:#8d99a7;font-size:10px;">metadata_csum · on every metadata write</span>' },
+                    { sym: 'crypto_shash_update', title: '2 · CRYPTO API', body: 'one shash call per field<br><span style="color:#8d99a7;font-size:10px;">a few bytes each · thousands per second</span>' },
+                    { sym: 'crypto_alloc_shash("crc32c")', title: '3 · TFM HANDLE', body: 'one tfm per superblock and journal, made at mount<br><span style="color:#8d99a7;font-size:10px;">no allocation on the hot path</span>' },
+                    { sym: 'crc32c', title: '4 · PRIMITIVE', body: '<span style="color:#96ffbe">CRC32C</span> catches corruption<br><span style="color:#8d99a7;font-size:10px;">integrity against bit rot, not attackers</span>' },
+                    { sym: 'crc32c-intel / crc32c-generic', title: '5 · IMPLEMENTATION', body: 'CPU crc32 instruction when its driver is registered<br><span style="color:#8d99a7;font-size:10px;">table-driven C otherwise</span>' }
+                ]
             }
         };
         return scripts[id] || {
@@ -4304,6 +4914,18 @@ class CryptoSubsystemVisualization {
                     { sym: 'polynomial MAC', title: '3 · THE MATH', body: 'evaluate a poly over the message in prime field<br><span style="color:#8d99a7;font-size:10px;">fast in software · forgery-resistant with OTKs</span>' },
                     { sym: '16-byte tag', title: '4 · OUTPUT', body: 'auth tag appended / checked on decrypt<br><span style="color:#8d99a7;font-size:10px;">fail closed on mismatch</span>' },
                     { sym: 'poly1305-simd / generic', title: '5 · IMPLEMENTATION', body: 'SIMD helpers beside ChaCha<br><span style="color:#8d99a7;font-size:10px;">ships as part of the AEAD driver</span>' }
+                ]
+            },
+            crc32c: {
+                title: 'CRC32C → KERNEL DRILL',
+                tagline: 'a checksum, not a cipher — registered as a hash so callers get the fastest one',
+                ghost: 'crc32c_pcl_intel_update()',
+                accent: 'rgba(150,255,190,0.4)',
+                steps: [
+                    { sym: 'who checksums?', title: '1 · CONSUMERS', body: 'ext4 · jbd2 · btrfs · iSCSI/NVMe-TCP digests<br><span style="color:#8d99a7;font-size:10px;">detect corruption on disk and wire</span>' },
+                    { sym: 'crypto_alloc_shash("crc32c")', title: '2 · SHASH API', body: 'same update/final calls as SHA-2<br><span style="color:#8d99a7;font-size:10px;">the API does not care that it is not secure</span>' },
+                    { sym: 'Castagnoli polynomial', title: '3 · THE MATH', body: 'polynomial division over GF(2) · 32-bit remainder<br><span style="color:#8d99a7;font-size:10px;">linear · trivially forgeable on purpose</span>' },
+                    { sym: 'crc32c-intel / crc32c-generic', title: '4 · IMPLEMENTATION', body: 'SSE4.2/ARMv8 crc32 instructions vs lookup tables<br><span style="color:#8d99a7;font-size:10px;">priority race like any cipher</span>' }
                 ]
             }
         };
@@ -4888,10 +5510,63 @@ class CryptoSubsystemVisualization {
         this.renderFlowMap(this.lastPayload || this.normalizeTelemetry(this.getFallbackTelemetry()));
     }
 
+    // The collector keeps, per consumer name, the busiest kernel stack of the last
+    // window it called in; newest first, one per name.
+    getArchObservedPaths(target) {
+        if (target?.layer !== 'consumers' || !this.lastPayload) return [];
+        const ko = this.lastPayload.meta?.kernel_ops || {};
+        const paths = ko.paths && typeof ko.paths === 'object' ? ko.paths : {};
+        const names = this.getArchitectureModel(this.lastPayload).consumers.find((c) => c.id === target.id)?.names || [];
+        const nowMs = Date.parse(ko.ts) || Date.now();
+        return names
+            .map((name) => ({ name, ...paths[name] }))
+            .filter((p) => Array.isArray(p.frames) && p.frames.length)
+            .map((p) => ({ ...p, ageS: Math.max(0, (nowMs - (Date.parse(p.ts) || nowMs)) / 1000) }))
+            .sort((a, b) => (a.ageS - b.ageS) || ((Number(b.ops_per_sec) || 0) - (Number(a.ops_per_sec) || 0)))
+            .slice(0, 2);
+    }
+
+    archObservedPathHtml(path) {
+        const esc = (v) => this.escapeArchHtml(v);
+        const at = Number.isInteger(path.consumer_at) ? path.consumer_at : null;
+        // Innermost first in the snapshot; shown caller above callee, two callers of context.
+        const shown = path.frames.slice(0, Math.min(path.frames.length, (at ?? 2) + 3)).reverse();
+        const depth = shown.length;
+        const tag = (t, color) => `<span style="float:right; font-size:8px; letter-spacing:0.5px; color:${color};">${t}</span>`;
+        const rows = shown.map((sym, k) => {
+            const i = depth - 1 - k;
+            let color = i > (at ?? 0) ? '#7f93a6' : '#c8d2de';
+            let note = '';
+            if (i === at) {
+                color = '#a9d4e8';
+                note = tag('CONSUMER', '#a9d4e8');
+            }
+            if (i === 0) {
+                color = '#e6c15a';
+                note = tag('CRYPTO API · probed', '#e6c15a');
+            }
+            return `<div style="padding:1px 0 1px ${k * 9}px; color:${color};">${note}${esc(sym)}</div>`;
+        }).join('');
+        const fn = path.driver_fn
+            ? esc(path.driver_fn)
+            : '<span style="color:#7f93a6;">entry not read</span>';
+        const driverRow = `<div style="padding:1px 0 1px ${depth * 9}px; color:#96ffbe;">${tag(`DRIVER · ${esc(path.driver || '?')}`, '#96ffbe')}→ ${fn}</div>`;
+        const age = path.ageS < 3 ? 'now' : `${this.archAgo(path.ageS)} ago`;
+        const share = Number(path.share) > 0 ? ` · ${Math.round(Number(path.share) * 100)}% of its calls` : '';
+        return '<div style="margin:0 0 8px; padding:9px 12px; background:rgba(8,12,20,0.82); border:1px solid rgba(150,255,190,0.32); border-radius:6px;">'
+            + `<div style="font-size:8px; letter-spacing:0.7px; color:#7f93a6; margin-bottom:5px;">OBSERVED ON THIS HOST · ${esc(path.name)} · kprobe stack, ${age}${share}</div>`
+            + `<div style="font-size:10.5px; line-height:1.55;">${rows}${driverRow}</div>`
+            + `<div style="margin-top:5px; font-size:8.5px; color:#7f93a6;">${esc(path.op || '')} · ${esc(path.alg || '')} · ${this.archRate(path.ops_per_sec)} on this stack · inlined callers do not appear</div>`
+            + '</div>';
+    }
+
     renderArchMorphRibbon() {
         if (!this.archMorphNode || !this.archMorphTarget) return;
         const script = this.getArchMorphScript(this.archMorphTarget);
         const esc = (v) => this.escapeArchHtml(v);
+        const observed = this.getArchObservedPaths(this.archMorphTarget);
+        const observedHtml = observed.map((p) => this.archObservedPathHtml(p)).join('');
+        const lead = observed.find((p) => Number.isInteger(p.consumer_at));
         const stepsHtml = (script.steps || []).map((step, idx) => (
             '<div class="crypto-arch-morph-step" style="opacity:0; transform:translateY(8px); transition:opacity 340ms ease, transform 340ms ease; margin:0 0 '
             + (idx === script.steps.length - 1 ? '0' : '8px')
@@ -4923,6 +5598,7 @@ class CryptoSubsystemVisualization {
             + labBtn
             + '<button type="button" class="crypto-arch-morph-close" style="cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.5px; color:#c8ccd4; background:transparent; border:1px solid rgba(160,170,190,0.35); border-radius:12px; padding:4px 10px;">CLOSE</button>'
             + '</div>'
+            + observedHtml
             + stepsHtml
             + '<div style="margin-top:10px; font-size:8.5px; color:#556273; letter-spacing:0.4px;">'
             + (this.archMorphTarget.layer === 'primitives'
@@ -4971,7 +5647,7 @@ class CryptoSubsystemVisualization {
                 el.style.transform = 'translateY(0)';
             }, 80 + i * 140);
         });
-        this.flashArchGhost(script.ghost);
+        this.flashArchGhost(lead ? `${lead.frames[lead.consumer_at]}()` : script.ghost);
     }
 
     drawSchemeXor(g, cx, cy, r = 9) {
@@ -7448,93 +8124,307 @@ class CryptoSubsystemVisualization {
         this.handshakeRendered = true;
     }
 
+    archRate(n) {
+        const v = Number(n) || 0;
+        if (v >= 1000) return `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k/s`;
+        if (v >= 10) return `${Math.round(v)}/s`;
+        return `${v.toFixed(1)}/s`;
+    }
+
+    archAgo(seconds) {
+        const s = Math.max(0, Number(seconds) || 0);
+        if (s < 90) return `${Math.round(s)}s`;
+        if (s < 5400) return `${Math.round(s / 60)}m`;
+        if (s < 172800) return `${Math.round(s / 3600)}h`;
+        return `${Math.round(s / 86400)}d`;
+    }
+
     getArchitectureModel(payload) {
         const meta = payload?.meta || {};
-        const competition = this.getCompetitionPayload(meta) || meta.algorithm_competition || {};
-        const selected = String(competition?.selected?.name || meta.selected_driver || 'aes-aesni');
-        const request = String(competition?.request || this.selectedCompetitionAlgorithm || 'AES').toUpperCase();
-        const lanes = Array.isArray(payload?.items) ? payload.items : [];
-        const liveProtocols = new Set(lanes.map((l) => String(l.protocol || '').toUpperCase()));
-        const liveAlgs = new Set(lanes.map((l) => String(l.algorithm || '').toUpperCase()));
+        const ko = meta.kernel_ops || {};
+        const traced = Boolean(ko.available);
+        const attributed = traced && Boolean(ko.by_consumer) && typeof ko.by_consumer === 'object';
+        const windowS = Number(ko.window_s) || 1.5;
+        const clients = Array.isArray(meta.crypto_stage1?.kernel_clients) ? meta.crypto_stage1.kernel_clients : [];
+        const wgClient = clients.find((c) => c?.name === 'WireGuard');
+        const seen = (ko.consumers_seen && typeof ko.consumers_seen === 'object') ? ko.consumers_seen : {};
 
         const consumers = [
-            { id: 'ktls', label: 'kTLS', uses: ['aead', 'aes', 'chacha'], hint: 'TLS record offload in kernel', live: liveProtocols.has('TLS') },
-            { id: 'af_alg', label: 'AF_ALG', uses: ['skcipher', 'aead', 'shash'], hint: 'userspace → crypto API sockets', live: true },
-            { id: 'wireguard', label: 'WireGuard', uses: ['aead', 'chacha', 'curve25519'], hint: 'Noise_IK · ChaCha20-Poly1305 · X25519', live: liveProtocols.has('WIREGUARD') || liveAlgs.has('CHACHA20-POLY1305') },
-            { id: 'ipsec', label: 'IPsec/XFRM', uses: ['aead', 'aes', 'shash'], hint: 'ESP/AH transforms', live: liveProtocols.has('IPSEC') },
-            { id: 'dm_crypt', label: 'dm-crypt', uses: ['skcipher', 'aes'], hint: 'block device encryption', live: false },
-            { id: 'fscrypt', label: 'fscrypt', uses: ['skcipher', 'aes', 'shash'], hint: 'file/directory encryption', live: false },
-            { id: 'ima', label: 'IMA/EVM', uses: ['shash', 'ecdsa'], hint: 'integrity measurement / signatures', live: false },
-            { id: 'random', label: 'random', uses: ['chacha'], hint: 'CRNG (ChaCha20)', live: true }
+            { id: 'ktls', label: 'kTLS', names: ['kTLS'], hint: 'TLS records encrypted inside the kernel' },
+            { id: 'af_alg', label: 'AF_ALG', names: ['AF_ALG'], hint: 'userspace → crypto API sockets' },
+            { id: 'wireguard', label: 'WireGuard', names: ['WireGuard'], hint: 'ChaCha20-Poly1305 · X25519 via lib/crypto' },
+            { id: 'ipsec', label: 'IPsec/XFRM', names: ['IPsec/XFRM'], hint: 'ESP/AH transforms' },
+            { id: 'dm_crypt', label: 'dm-crypt', names: ['dm-crypt', 'dm-integrity', 'dm-verity'], hint: 'block device encryption / integrity' },
+            { id: 'fscrypt', label: 'fscrypt', names: ['fscrypt', 'fs-verity'], hint: 'file / directory encryption' },
+            { id: 'fs_csum', label: 'ext4/jbd2', names: ['ext4', 'jbd2'], hint: 'metadata and journal checksums' },
+            { id: 'ima', label: 'IMA/EVM', names: ['IMA/EVM'], hint: 'integrity measurement / signatures' },
+            { id: 'random', label: 'random', names: [], hint: 'CRNG: ChaCha20 via lib/crypto' }
         ];
+        const consumerByName = new Map();
+        consumers.forEach((c) => c.names.forEach((n) => consumerByName.set(n, c.id)));
+        const otherNames = [...new Set([...Object.keys(ko.by_consumer || {}), ...Object.keys(seen)])]
+            .filter((n) => !consumerByName.has(n));
+        if (attributed && otherNames.length) {
+            consumers.push({ id: 'other', label: 'other', names: otherNames, hint: otherNames.join(' · ') });
+        }
+        const consumerId = (name) => (name == null ? null : (consumerByName.get(String(name)) || 'other'));
 
         const api = [
-            { id: 'alloc', label: 'crypto_alloc_*', hint: 'allocate tfm by name/type' },
-            { id: 'tfm', label: 'struct crypto_tfm', hint: 'transform handle' },
+            { id: 'alloc', label: 'crypto_alloc_*', hint: 'tfm allocation · name → driver lookup' },
             { id: 'skcipher', label: 'skcipher', hint: 'symmetric cipher API' },
-            { id: 'aead', label: 'aead', hint: 'auth encryption API' },
+            { id: 'aead', label: 'aead', hint: 'authenticated encryption API' },
+            { id: 'ahash', label: 'ahash', hint: 'async hash API · shash underneath' },
             { id: 'shash', label: 'shash', hint: 'synchronous hash API' },
-            { id: 'kpp', label: 'kpp', hint: 'key-agreement (ECDH/X25519)' }
+            { id: 'kpp', label: 'kpp', hint: 'key agreement (ECDH)', untraced: true }
         ];
+        const apiOf = (op) => {
+            const o = String(op || '');
+            if (o.startsWith('skcipher')) return 'skcipher';
+            if (o.startsWith('aead')) return 'aead';
+            return (o === 'ahash' || o === 'shash') ? o : null;
+        };
 
         const primitives = [
-            { id: 'aes', label: 'AES', family: 'block', hint: 'AES-128/256 · GCM/XTS/CTR' },
-            { id: 'chacha', label: 'ChaCha20', family: 'stream', hint: 'ChaCha20-Poly1305' },
-            { id: 'sha2', label: 'SHA-2', family: 'hash', hint: 'SHA-256 / SHA-512' },
-            { id: 'curve25519', label: 'Curve25519', family: 'ecc', hint: 'X25519 key exchange' },
-            { id: 'ecdsa', label: 'ECDSA', family: 'ecc', hint: 'P-256/P-384 signatures' },
-            { id: 'poly', label: 'Poly1305', family: 'mac', hint: 'one-time authenticator' }
+            { id: 'aes', label: 'AES', hint: 'AES-128/256 · GCM / XTS / CBC / CTR' },
+            { id: 'chacha', label: 'ChaCha20', hint: 'stream cipher · CRNG · WireGuard' },
+            { id: 'poly', label: 'Poly1305', hint: 'one-time authenticator' },
+            { id: 'sha2', label: 'SHA-2', hint: 'SHA-256 / SHA-512 · HMAC' },
+            { id: 'crc32c', label: 'CRC32C', hint: 'checksum registered as a hash' },
+            { id: 'curve25519', label: 'Curve25519', hint: 'X25519 key exchange' },
+            { id: 'ecdsa', label: 'ECDSA', hint: 'P-256 / P-384 signatures' }
         ];
+        const primOf = (alg) => {
+            const a = String(alg || '').toLowerCase();
+            if (!a) return null;
+            if (a.includes('aes')) return 'aes';
+            if (a.includes('chacha')) return 'chacha';
+            if (a.includes('poly1305')) return 'poly';
+            if (a.includes('crc32c')) return 'crc32c';
+            if (/sha(224|256|384|512)/.test(a)) return 'sha2';
+            if (a.includes('25519')) return 'curve25519';
+            if (/ecdsa|ecdh|nist/.test(a)) return 'ecdsa';
+            return 'other_alg';
+        };
 
         const drivers = [
-            { id: 'generic', label: 'generic', hint: 'portable C fallback' },
-            { id: 'simd', label: 'simd/avx', hint: 'vector software path' },
-            { id: 'aesni', label: 'AES-NI', hint: 'CPU AES instructions', hot: /aesni|vaes/i.test(selected) },
-            { id: 'cryptd', label: 'cryptd', hint: 'async crypto daemon wrapper', hot: /cryptd/i.test(selected) },
-            { id: 'neon', label: 'NEON/CE', hint: 'ARM crypto extensions' },
-            { id: 'offload', label: 'HW offload', hint: 'qat / ccp / engine' }
+            { id: 'generic', label: 'generic', hint: 'portable C' },
+            { id: 'simd', label: 'simd/avx', hint: 'vector software paths' },
+            { id: 'aesni', label: 'AES-NI', hint: 'x86 instructions · AES-NI, SHA-NI, crc32' },
+            { id: 'cryptd', label: 'cryptd', hint: 'async wrapper · request runs in a kworker' },
+            { id: 'neon', label: 'NEON/CE', hint: 'ARM NEON / crypto extensions' },
+            { id: 'offload', label: 'HW offload', hint: 'QAT / CCP / virtio-crypto engines' }
         ];
+        const implOf = (driver) => {
+            const d = String(driver || '').toLowerCase();
+            if (!d) return null;
+            if (d.includes('cryptd')) return 'cryptd';
+            if (/qat|ccp|caam|virtio|ccree|hisi|nitrox|chcr|safexcel/.test(d)) return 'offload';
+            if (/aesni|vaes|-ni\b|crc32c-intel|pclmul/.test(d)) return 'aesni';
+            if (/-ce\b|neon/.test(d)) return 'neon';
+            if (/avx|sse|simd/.test(d)) return 'simd';
+            return 'generic';
+        };
 
-        // Edges: consumer → api type, api → primitive, primitive → driver family
-        const edges = [
-            ['ktls', 'aead'], ['ktls', 'aes'],
-            ['af_alg', 'skcipher'], ['af_alg', 'aead'], ['af_alg', 'shash'],
-            ['wireguard', 'aead'], ['wireguard', 'chacha'], ['wireguard', 'curve25519'], ['wireguard', 'kpp'],
-            ['ipsec', 'aead'], ['ipsec', 'aes'],
-            ['dm_crypt', 'skcipher'], ['dm_crypt', 'aes'],
-            ['fscrypt', 'skcipher'], ['fscrypt', 'aes'],
-            ['ima', 'shash'], ['ima', 'ecdsa'],
-            ['random', 'chacha'],
+        // id -> { ops, mb, parts: Map(part -> { ops, lat }) }
+        const stats = new Map();
+        const bump = (id, ops, mb, part, lat) => {
+            if (!id) return;
+            let s = stats.get(id);
+            if (!s) {
+                s = { ops: 0, mb: 0, parts: new Map() };
+                stats.set(id, s);
+            }
+            s.ops += ops;
+            s.mb += mb;
+            if (part) {
+                const p = s.parts.get(part) || { ops: 0, lat: 0 };
+                p.lat = (p.lat * p.ops + (lat || 0) * ops) / ((p.ops + ops) || 1);
+                p.ops += ops;
+                s.parts.set(part, p);
+            }
+        };
+        const flows = new Map();
+        const flow = (from, to, ops, kind) => {
+            if (!from || !to || !(ops > 0)) return;
+            const key = `${from}>${to}`;
+            const f = flows.get(key) || { from, to, ops: 0, kind };
+            f.ops += ops;
+            flows.set(key, f);
+        };
+
+        // v2 snapshots carry consumer → op → alg → driver edges; v1 only per-driver rows.
+        const rows = !traced ? [] : (Array.isArray(ko.edges) ? ko.edges : (Array.isArray(ko.by_driver) ? ko.by_driver : []));
+        rows.forEach((row) => {
+            const ops = Number(row?.ops_per_sec) || 0;
+            if (!(ops > 0)) return;
+            const mb = Number(row.mb_per_sec) || 0;
+            const lat = Number(row.avg_lat_us) || 0;
+            const alg = String(row.alg || '');
+            const driver = String(row.driver || '').replace(/^__/, '');
+            const c = attributed ? consumerId(row.consumer) : null;
+            const a = apiOf(row.op);
+            const p = primOf(alg || driver);
+            const im = implOf(driver);
+            bump(c, ops, mb, c === 'other' ? String(row.consumer) : `${alg || driver} · ${row.op}`, lat);
+            bump(a, ops, mb, attributed ? String(row.consumer) : driver, lat);
+            bump(p, ops, mb, alg || driver, lat);
+            bump(im, ops, mb, driver, lat);
+            flow(c, a, ops, 'data');
+            flow(a, p, ops, 'data');
+            flow(p, im, ops, 'data');
+        });
+
+        const life = ko.lifecycle || {};
+        const allocRate = traced ? (Number(life.alloc?.per_sec) || 0) : 0;
+        const freeRate = traced ? (Number(life.destroy?.per_sec) || 0) : 0;
+        const allocBy = new Map();
+        if (allocRate > 0) {
+            bump('alloc', allocRate, 0, null);
+            Object.entries(life.alloc?.names || {}).forEach(([name, n]) => {
+                const rate = (Number(n) || 0) / windowS;
+                stats.get('alloc').parts.set(name, { ops: rate, lat: 0 });
+                flow('alloc', primOf(name), rate, 'life');
+            });
+            Object.entries(life.alloc?.consumers || {}).forEach(([name, n]) => {
+                const id = attributed ? consumerId(name) : null;
+                const rate = (Number(n) || 0) / windowS;
+                if (id) allocBy.set(id, (allocBy.get(id) || 0) + rate);
+                flow(id, 'alloc', rate, 'life');
+            });
+        }
+
+        const nowMs = Date.parse(ko.ts) || Date.now();
+        const sinceMs = Date.parse(ko.since) || 0;
+        const wgPresent = wgClient?.status === 'lib/crypto';
+        const statusOf = (item, ops) => {
+            if (!traced) return { state: 'unknown', sub: '' };
+            if (ops > 0) return { state: 'live', sub: this.archRate(ops) };
+            if (item.untraced) return { state: 'untraced', sub: 'not probed' };
+            return null;
+        };
+        consumers.forEach((c) => {
+            const s = stats.get(c.id);
+            c.rate = s?.ops || 0;
+            c.mb = s?.mb || 0;
+            c.allocRate = allocBy.get(c.id) || 0;
+            const base = statusOf(c, c.rate + c.allocRate);
+            if (base) {
+                Object.assign(c, base);
+                if (base.state === 'live' && !c.rate) c.sub = `${this.archRate(c.allocRate)} alloc`;
+                return;
+            }
+            if (c.id === 'random' || (c.id === 'wireguard' && wgPresent)) {
+                Object.assign(c, { state: 'bypass', sub: 'lib/crypto' });
+            } else if (!attributed) {
+                Object.assign(c, { state: 'unknown', sub: '' });
+            } else {
+                const last = Math.max(0, ...c.names.map((n) => Date.parse(seen[n]?.last_seen) || 0));
+                c.lastSeenS = last ? (nowMs - last) / 1000 : null;
+                if (last) Object.assign(c, { state: 'idle', sub: `idle ${this.archAgo(c.lastSeenS)}` });
+                else Object.assign(c, { state: 'never', sub: c.id === 'wireguard' ? 'no wg iface' : 'not seen' });
+            }
+        });
+        const bypassUsers = consumers.filter((c) => c.state === 'bypass').map((c) => c.id);
+        const bypassEdges = [['wireguard', 'chacha'], ['wireguard', 'poly'], ['wireguard', 'curve25519'], ['random', 'chacha']]
+            .filter(([from]) => bypassUsers.includes(from));
+        const bypassPrims = new Set(bypassEdges.map(([, to]) => to));
+        [...api, ...primitives, ...drivers].forEach((item) => {
+            const s = stats.get(item.id);
+            item.rate = s?.ops || 0;
+            item.mb = s?.mb || 0;
+            const base = statusOf(item, item.rate);
+            if (base) Object.assign(item, base);
+            else if (bypassPrims.has(item.id)) Object.assign(item, { state: 'bypass', sub: 'lib/crypto' });
+            else Object.assign(item, { state: 'idle', sub: 'no calls' });
+        });
+        if (allocRate > 0) api[0].sub = `${this.archRate(allocRate)} · free ${this.archRate(freeRate)}`;
+        const otherAlg = stats.get('other_alg');
+        if (otherAlg) {
+            const names = [...otherAlg.parts.keys()];
+            primitives.push({
+                id: 'other_alg', label: names.slice(0, 2).join(' · ') || 'other', hint: names.join(' · '),
+                rate: otherAlg.ops, mb: otherAlg.mb, state: 'live', sub: this.archRate(otherAlg.ops)
+            });
+        }
+
+        const structEdges = [
+            ['ktls', 'aead'], ['af_alg', 'skcipher'], ['af_alg', 'aead'], ['af_alg', 'ahash'],
+            ['ipsec', 'aead'], ['dm_crypt', 'skcipher'], ['fscrypt', 'skcipher'],
+            ['fs_csum', 'shash'], ['ima', 'shash'], ['ima', 'ahash'],
             ['aead', 'aes'], ['aead', 'chacha'], ['aead', 'poly'],
             ['skcipher', 'aes'], ['skcipher', 'chacha'],
-            ['shash', 'sha2'],
+            ['ahash', 'sha2'], ['ahash', 'crc32c'], ['shash', 'sha2'], ['shash', 'crc32c'],
             ['kpp', 'curve25519'], ['kpp', 'ecdsa'],
-            ['aes', 'aesni'], ['aes', 'generic'], ['aes', 'cryptd'],
-            ['chacha', 'simd'], ['chacha', 'generic'],
-            ['sha2', 'simd'], ['sha2', 'generic'],
-            ['curve25519', 'generic'], ['ecdsa', 'generic'],
-            ['aes', 'offload'], ['aes', 'neon']
+            ['aes', 'aesni'], ['aes', 'neon'], ['aes', 'generic'], ['aes', 'cryptd'], ['aes', 'offload'],
+            ['chacha', 'simd'], ['chacha', 'generic'], ['poly', 'simd'], ['poly', 'generic'],
+            ['sha2', 'aesni'], ['sha2', 'simd'], ['sha2', 'neon'], ['sha2', 'generic'],
+            ['crc32c', 'aesni'], ['crc32c', 'neon'], ['crc32c', 'generic'],
+            ['curve25519', 'generic'], ['ecdsa', 'generic']
         ];
+        const liveEdges = [...flows.values()].sort((a, b) => b.ops - a.ops);
+        const edges = [...structEdges, ...bypassEdges, ...liveEdges.map((e) => [e.from, e.to])];
 
-        return { consumers, api, primitives, drivers, edges, selected, request, liveCount: lanes.length };
+        const byConsumer = Object.entries(ko.by_consumer || {})
+            .map(([name, row]) => ({ name, ops: Number(row?.ops_per_sec) || 0, mb: Number(row?.mb_per_sec) || 0, apis: row?.apis || [] }))
+            .sort((a, b) => b.ops - a.ops);
+        const probes = ko.probes || {};
+
+        return {
+            consumers, api, primitives, drivers, edges, structEdges, bypassEdges, liveEdges, stats,
+            traced, attributed, windowS, sinceMs, nowMs, byConsumer,
+            totals: ko.totals || {},
+            life: { allocRate, freeRate, names: Object.keys(life.alloc?.names || {}) },
+            probes: {
+                attached: Array.isArray(probes.attached) ? probes.attached.length : 0,
+                detached: Array.isArray(probes.detached) ? probes.detached : []
+            }
+        };
+    }
+
+    archStatusLine(item, model) {
+        if (!item) return '';
+        if (item.state === 'live') {
+            const mb = Number(item.mb) || 0;
+            return `${this.archRate(item.rate || item.allocRate)}${mb >= 0.01 ? ` · ${mb.toFixed(2)} MB/s` : ''} · kprobe, last ${model.windowS}s`;
+        }
+        if (item.state === 'idle' && item.lastSeenS != null) return `no calls now · last call ${this.archAgo(item.lastSeenS)} ago`;
+        if (item.state === 'idle') return 'no calls in the last window';
+        if (item.state === 'never') {
+            const up = model.sinceMs ? this.archAgo((model.nowMs - model.sinceMs) / 1000) : '';
+            return item.id === 'wireguard' ? 'no WireGuard interface' : `no calls since collector start${up ? ` (${up})` : ''}`;
+        }
+        if (item.state === 'bypass') return 'calls lib/crypto directly · no tfm · below these probes';
+        if (item.state === 'untraced') return 'API not probed by the collector';
+        return model.traced ? 'collector has no consumer attribution' : 'kprobe collector not running · structure only';
     }
 
     drawArchitectureMapView(layer, payload, width, height) {
         const model = this.getArchitectureModel(payload);
         const focus = this.archFocus;
+        const mono = 'Share Tech Mono, monospace';
         const marginX = 36;
         const top = 108;
         const bottom = height - 52;
         const usableH = Math.max(420, bottom - top);
         const bandH = usableH / 4;
+        const sideW = Math.round(Math.max(232, Math.min(330, width * 0.24)));
+        const sideX = width - sideW - 28;
+        const mapRight = sideX - 18;
         const bands = [
-            { key: 'consumers', title: 'CONSUMERS · kernel subsystems', y: top, items: model.consumers, color: '#a9d4e8' },
-            { key: 'api', title: 'KERNEL CRYPTO API · unified entry', y: top + bandH, items: model.api, color: '#e6c15a' },
-            { key: 'primitives', title: 'PRIMITIVES · algorithms', y: top + bandH * 2, items: model.primitives, color: '#96ffbe' },
-            { key: 'drivers', title: 'IMPLEMENTATIONS · software / CPU / offload', y: top + bandH * 3, items: model.drivers, color: '#c4b0ff' }
+            { key: 'consumers', title: 'CONSUMERS · who calls', y: top, items: model.consumers, color: '#a9d4e8' },
+            { key: 'api', title: 'KERNEL CRYPTO API · entry points', y: top + bandH, items: model.api, color: '#e6c15a' },
+            { key: 'primitives', title: 'ALGORITHMS · cra_name', y: top + bandH * 2, items: model.primitives, color: '#96ffbe' },
+            { key: 'drivers', title: 'IMPLEMENTATIONS · driver that ran', y: top + bandH * 3, items: model.drivers, color: '#c4b0ff' }
         ];
+        const STATE = {
+            live: { stroke: 'rgba(150,255,190,0.6)', sub: '#96ffbe', dim: 1 },
+            idle: { stroke: 'rgba(120,140,170,0.30)', sub: '#7f93a6', dim: 0.62 },
+            never: { stroke: 'rgba(120,140,170,0.22)', sub: '#66788b', dim: 0.5 },
+            bypass: { stroke: 'rgba(169,184,200,0.55)', sub: '#a9b8c8', dim: 0.85, dash: '3 3' },
+            untraced: { stroke: 'rgba(169,184,200,0.38)', sub: '#7f93a6', dim: 0.6, dash: '3 3' },
+            unknown: { stroke: 'rgba(120,140,170,0.35)', sub: '#7f93a6', dim: 1 }
+        };
 
-        const nodeMap = new Map();
         const related = new Set();
         if (focus?.id) {
             related.add(focus.id);
@@ -7544,7 +8434,6 @@ class CryptoSubsystemVisualization {
                     related.add(b);
                 }
             });
-            // one hop expand
             const hop = [...related];
             model.edges.forEach(([a, b]) => {
                 if (hop.includes(a) || hop.includes(b)) {
@@ -7555,61 +8444,52 @@ class CryptoSubsystemVisualization {
         }
 
         const g = layer.append('g').attr('class', 'crypto-architecture-map');
-
-        // Ambient frame
         g.append('rect')
             .attr('x', marginX - 8)
             .attr('y', top - 28)
-            .attr('width', width - marginX * 2 + 16)
+            .attr('width', mapRight - marginX + 16)
             .attr('height', usableH + 48)
             .attr('rx', 10)
             .style('fill', 'rgba(6, 10, 16, 0.35)')
             .style('stroke', 'rgba(120, 140, 170, 0.22)');
 
+        const nodeMap = new Map();
+        const itemById = new Map();
         bands.forEach((band) => {
             const rowY = band.y + 36;
             const n = band.items.length;
-            const gap = 12;
-            const rowW = width - marginX * 2;
-            const nodeW = Math.min(132, Math.max(88, (rowW - gap * (n - 1)) / n));
+            const gap = n > 8 ? 8 : 12;
+            const rowW = mapRight - marginX;
+            const nodeW = Math.min(128, (rowW - gap * (n - 1)) / n);
             const totalW = n * nodeW + (n - 1) * gap;
             const startX = marginX + (rowW - totalW) / 2;
+            const bandMax = Math.max(0, ...band.items.map((it) => it.rate || 0));
 
             g.append('text')
                 .attr('x', marginX)
                 .attr('y', band.y + 14)
-                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-family', mono)
                 .style('font-size', '10px')
                 .style('letter-spacing', '1px')
                 .style('fill', band.color)
                 .text(band.title);
 
             band.items.forEach((item, idx) => {
+                itemById.set(item.id, { item, band });
                 const x = startX + idx * (nodeW + gap);
                 const y = rowY;
+                const st = STATE[item.state] || STATE.unknown;
                 const isFocus = focus?.id === item.id;
                 const isRelated = !focus || related.has(item.id);
-                const isLive = Boolean(item.live || item.hot);
-                const opacity = isRelated ? 1 : 0.22;
-                const stroke = isFocus
-                    ? band.color
-                    : (isLive ? 'rgba(150,255,190,0.55)' : 'rgba(120,140,170,0.35)');
-                const fill = isFocus
-                    ? 'rgba(28, 40, 58, 0.95)'
-                    : 'rgba(10, 14, 20, 0.88)';
+                const isLive = item.state === 'live';
 
                 const node = g.append('g')
                     .attr('class', 'crypto-arch-node')
                     .style('cursor', 'pointer')
-                    .style('opacity', opacity)
+                    .style('opacity', (isRelated ? 1 : 0.22) * (isFocus ? 1 : st.dim))
                     .on('click', () => {
                         if (this.isSchemeNode(item.id)) {
-                            this.openSchemeDiagram({
-                                layer: band.key,
-                                id: item.id,
-                                label: item.label,
-                                hint: item.hint
-                            });
+                            this.openSchemeDiagram({ layer: band.key, id: item.id, label: item.label, hint: item.hint });
                             return;
                         }
                         const morphable = band.key === 'consumers' || band.key === 'primitives';
@@ -7620,12 +8500,7 @@ class CryptoSubsystemVisualization {
                                 this.renderFlowMap(this.lastPayload || payload);
                                 return;
                             }
-                            this.openArchMorph({
-                                layer: band.key,
-                                id: item.id,
-                                label: item.label,
-                                hint: item.hint
-                            });
+                            this.openArchMorph({ layer: band.key, id: item.id, label: item.label, hint: item.hint });
                             return;
                         }
                         this.closeArchMorph();
@@ -7643,15 +8518,13 @@ class CryptoSubsystemVisualization {
                                 : 'click → textbook SCHEME (AES-GCM path)')
                             : (band.key === 'consumers'
                                 ? 'click → consumer→crypto morph'
-                                : (band.key === 'primitives'
-                                    ? 'click → primitive drill morph'
-                                    : 'click to highlight reuse edges'));
-                        this.hoverCard.textContent = [
-                            item.label,
-                            item.hint || '',
-                            isLive ? 'status: live / active path' : 'status: architectural link',
-                            tip
-                        ].filter(Boolean).join('\n');
+                                : (band.key === 'primitives' ? 'click → primitive drill morph' : 'click → breakdown'));
+                        const parts = [...(model.stats.get(item.id)?.parts || new Map()).entries()]
+                            .sort((a, b) => b[1].ops - a[1].ops)
+                            .slice(0, 4)
+                            .map(([name, p]) => `  ${name}  ${this.archRate(p.ops)}`);
+                        this.hoverCard.textContent = [item.label, item.hint || '', this.archStatusLine(item, model), ...parts, tip]
+                            .filter(Boolean).join('\n');
                         this.positionHoverCard(event);
                     })
                     .on('mouseleave', () => {
@@ -7664,134 +8537,335 @@ class CryptoSubsystemVisualization {
                     .attr('width', nodeW)
                     .attr('height', 44)
                     .attr('rx', 6)
-                    .style('fill', fill)
-                    .style('stroke', stroke)
+                    .style('fill', isFocus ? 'rgba(28, 40, 58, 0.95)' : 'rgba(10, 14, 20, 0.88)')
+                    .style('stroke', isFocus ? band.color : st.stroke)
+                    .style('stroke-dasharray', st.dash || null)
                     .style('stroke-width', isFocus ? 1.6 : 1);
 
                 node.append('text')
                     .attr('x', x + nodeW / 2)
-                    .attr('y', y + 27)
+                    .attr('y', item.sub ? y + 19 : y + 27)
                     .attr('text-anchor', 'middle')
-                    .style('font-family', 'Share Tech Mono, monospace')
+                    .style('font-family', mono)
                     .style('font-size', nodeW < 100 ? '9px' : '11px')
                     .style('fill', '#e7eef8')
                     .text(item.label);
 
-                if (isLive) {
-                    node.append('circle')
-                        .attr('cx', x + nodeW - 10)
-                        .attr('cy', y + 10)
-                        .attr('r', 3.2)
-                        .style('fill', '#96ffbe');
+                if (item.sub) {
+                    node.append('text')
+                        .attr('x', x + nodeW / 2)
+                        .attr('y', y + 33)
+                        .attr('text-anchor', 'middle')
+                        .style('font-family', mono)
+                        .style('font-size', nodeW < 100 ? '8px' : '9px')
+                        .style('fill', st.sub)
+                        .text(item.sub);
                 }
 
-                nodeMap.set(item.id, {
-                    x: x + nodeW / 2,
-                    y: y + 44,
-                    top: y,
-                    band: band.key,
-                    color: band.color
-                });
+                if (isLive) {
+                    node.append('circle')
+                        .attr('cx', x + nodeW - 8)
+                        .attr('cy', y + 8)
+                        .attr('r', 2.6)
+                        .style('fill', '#96ffbe');
+                    if (bandMax > 0 && item.rate > 0) {
+                        node.append('rect')
+                            .attr('x', x + 6)
+                            .attr('y', y + 39)
+                            .attr('width', Math.max(2, (nodeW - 12) * (Math.log1p(item.rate) / Math.log1p(bandMax))))
+                            .attr('height', 2)
+                            .attr('rx', 1)
+                            .style('fill', '#96ffbe')
+                            .style('opacity', 0.55);
+                    }
+                }
+
+                nodeMap.set(item.id, { x: x + nodeW / 2, y: y + 44, top: y, band: band.key });
             });
         });
 
-        // Draw edges under nodes (insert before nodes by raising nodes - draw edges first in a lower group)
         const edgeLayer = g.insert('g', ':first-child').attr('class', 'crypto-arch-edges');
-        const idToBand = {};
-        bands.forEach((b) => b.items.forEach((it) => { idToBand[it.id] = b.key; }));
         const bandOrder = { consumers: 0, api: 1, primitives: 2, drivers: 3 };
-
-        model.edges.forEach(([from, to]) => {
+        const geometry = (from, to) => {
             const a = nodeMap.get(from);
             const b = nodeMap.get(to);
-            if (!a || !b) return;
-            // Only draw downward (or equal) architectural links
-            if ((bandOrder[idToBand[to]] ?? 9) < (bandOrder[idToBand[from]] ?? 0)) return;
-            const active = !focus || (related.has(from) && related.has(to));
-            const x1 = a.x;
-            const y1 = a.y;
-            const x2 = b.x;
-            const y2 = b.top;
-            const midY = (y1 + y2) / 2;
+            if (!a || !b || bandOrder[b.band] <= bandOrder[a.band]) return null;
+            const midY = (a.y + b.top) / 2;
+            return { d: `M ${a.x} ${a.y} C ${a.x} ${midY}, ${b.x} ${midY}, ${b.x} ${b.top}`, mx: (a.x + b.x) / 2, my: midY };
+        };
+        const touches = (from, to) => !focus || (related.has(from) && related.has(to));
+        const liveKeys = new Set(model.liveEdges.map((e) => `${e.from}>${e.to}`));
+
+        model.structEdges.forEach(([from, to]) => {
+            if (liveKeys.has(`${from}>${to}`)) return;
+            const geo = geometry(from, to);
+            if (!geo) return;
             edgeLayer.append('path')
-                .attr('d', `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`)
+                .attr('d', geo.d)
                 .style('fill', 'none')
-                .style('stroke', active ? 'rgba(169, 212, 232, 0.55)' : 'rgba(90, 110, 130, 0.10)')
-                .style('stroke-width', active && focus ? 1.6 : 1)
-                .style('opacity', active ? 1 : 0.7);
+                .style('stroke', touches(from, to) ? 'rgba(120, 140, 170, 0.20)' : 'rgba(90, 110, 130, 0.07)')
+                .style('stroke-width', 1);
         });
 
-        // Detail card
-        const detail = focus || {
-            label: 'Kernel Crypto API',
-            hint: 'One API, many consumers — click a node to see reuse edges',
-            id: 'api'
-        };
-        const cardW = Math.min(360, width * 0.28);
-        const cardX = width - cardW - 28;
-        const cardY = top - 8;
-        const card = g.append('g').attr('class', 'crypto-arch-detail');
-        card.append('rect')
-            .attr('x', cardX)
-            .attr('y', cardY)
-            .attr('width', cardW)
-            .attr('height', 118)
-            .attr('rx', 8)
-            .style('fill', 'rgba(8, 12, 20, 0.9)')
-            .style('stroke', 'rgba(230, 193, 90, 0.35)');
-        card.append('text')
-            .attr('x', cardX + 14)
-            .attr('y', cardY + 22)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '9px')
-            .style('letter-spacing', '0.8px')
-            .style('fill', '#e6c15a')
-            .text(this.archMorphTarget ? 'MORPH · CRYPTO PATH' : (focus ? 'FOCUS · REUSE PATH' : 'ARCHITECTURE MAP'));
-        card.append('text')
-            .attr('x', cardX + 14)
-            .attr('y', cardY + 46)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '14px')
-            .style('fill', '#e8f0fa')
-            .text(String(detail.label || detail.id));
-        const hint = String(detail.hint || '');
-        card.append('text')
-            .attr('x', cardX + 14)
-            .attr('y', cardY + 68)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '10px')
-            .style('fill', '#9db0c6')
-            .text(hint.length > 42 ? `${hint.slice(0, 42)}…` : hint);
-        card.append('text')
-            .attr('x', cardX + 14)
-            .attr('y', cardY + 92)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '9px')
-            .style('fill', '#7f93a6')
-            .text(`live flows: ${model.liveCount} · selected: ${model.selected}`);
-        card.append('text')
-            .attr('x', cardX + 14)
-            .attr('y', cardY + 108)
-            .style('font-family', 'Share Tech Mono, monospace')
-            .style('font-size', '9px')
-            .style('fill', '#8fdcff')
-            .text(this.archMorphTarget
-                ? 'CLOSE ribbon or re-click node'
-                : 'click CONSUMER or PRIMITIVE for morph');
+        model.bypassEdges.forEach(([from, to]) => {
+            const geo = geometry(from, to);
+            if (!geo) return;
+            edgeLayer.append('path')
+                .attr('d', geo.d)
+                .style('fill', 'none')
+                .style('stroke', touches(from, to) ? 'rgba(169, 184, 200, 0.5)' : 'rgba(169, 184, 200, 0.12)')
+                .style('stroke-dasharray', '2 4')
+                .style('stroke-width', 1);
+        });
 
-        // Footer legend
+        const labelLayer = g.append('g').attr('class', 'crypto-arch-edge-labels');
+        const placed = [];
+        const placeLabel = (text, x, y, fill) => {
+            const w = text.length * 5.2 + 6;
+            const box = { x0: x - w / 2, x1: x + w / 2, y0: y - 9, y1: y + 3 };
+            if (placed.some((p) => box.x0 < p.x1 && box.x1 > p.x0 && box.y0 < p.y1 && box.y1 > p.y0)) return;
+            placed.push(box);
+            labelLayer.append('text')
+                .attr('x', x)
+                .attr('y', y)
+                .attr('text-anchor', 'middle')
+                .style('font-family', mono)
+                .style('font-size', '9px')
+                .style('fill', fill)
+                .style('stroke', 'rgba(6, 9, 15, 0.92)')
+                .style('stroke-width', 3)
+                .style('paint-order', 'stroke')
+                .text(text);
+        };
+        const maxLive = Math.max(1, ...model.liveEdges.map((e) => e.ops));
+        model.liveEdges.forEach((e, idx) => {
+            const geo = geometry(e.from, e.to);
+            if (!geo) return;
+            const share = Math.log1p(e.ops) / Math.log1p(maxLive);
+            const on = touches(e.from, e.to);
+            const rgb = e.kind === 'life' ? '230, 193, 90' : '150, 255, 190';
+            edgeLayer.append('path')
+                .attr('d', geo.d)
+                .style('fill', 'none')
+                .style('stroke', `rgba(${rgb}, ${on ? (0.3 + 0.5 * share).toFixed(2) : 0.1})`)
+                .style('stroke-width', (1.2 + 3.4 * share).toFixed(2))
+                .style('stroke-linecap', 'round');
+            if (on && idx < 10) placeLabel(this.archRate(e.ops), geo.mx, geo.my + 3, e.kind === 'life' ? '#e6c15a' : '#bff5d2');
+        });
+
+        this.drawArchitectureSidePanel(g, model, itemById, { x: sideX, y: top - 28, w: sideW, h: usableH + 48 });
+
         g.append('text')
-            .attr('x', marginX)
-            .attr('y', height - 22)
-            .style('font-family', 'Share Tech Mono, monospace')
+            .attr('x', mapRight - 4)
+            .attr('y', top + 14)
+            .attr('text-anchor', 'end')
+            .style('font-family', mono)
             .style('font-size', '9px')
             .style('fill', '#6f8597')
-            .text('kTLS/AES → AES-GCM SCHEME · WireGuard/ChaCha/Poly → ChaCha SCHEME · other nodes → morph · API/impl → reuse');
+            .text(model.traced
+                ? 'width = calls/s · gold = tfm alloc · dashed = lib/crypto · dim = no calls'
+                : 'kprobe collector not running · structure only');
 
         if (this.archMorphTarget && this.archMorphNode) {
-            // Keep ribbon above the map after SVG rebuild.
             this.archMorphNode.style.display = 'block';
         }
+    }
+
+    drawArchitectureSidePanel(g, model, itemById, box) {
+        const mono = 'Share Tech Mono, monospace';
+        const panel = g.append('g').attr('class', 'crypto-arch-detail');
+        const x0 = box.x + 14;
+        const x1 = box.x + box.w - 14;
+        const maxChars = Math.floor((box.w - 28) / 5.4);
+        const clip = (s) => (String(s).length > maxChars ? `${String(s).slice(0, maxChars - 1)}…` : String(s));
+        const text = (t, x, y, size, fill, anchor = 'start', spacing = null) => panel.append('text')
+            .attr('x', x)
+            .attr('y', y)
+            .attr('text-anchor', anchor)
+            .style('font-family', mono)
+            .style('font-size', `${size}px`)
+            .style('letter-spacing', spacing)
+            .style('fill', fill)
+            .text(t);
+        const section = (title, y) => {
+            text(title, x0, y, 9, '#7f93a6', 'start', '0.8px');
+            panel.append('line')
+                .attr('x1', x0).attr('x2', x1).attr('y1', y + 5).attr('y2', y + 5)
+                .style('stroke', 'rgba(120, 140, 170, 0.22)');
+            return y + 20;
+        };
+        const barRows = (rows, y, limit) => {
+            const peak = Math.max(1, ...rows.map((r) => r.ops));
+            rows.slice(0, limit).forEach((r) => {
+                text(clip(r.name).slice(0, Math.max(8, maxChars - 9)), x0, y, 10, '#d8e2ee');
+                text(this.archRate(r.ops), x1, y, 10, r.ops > 0 ? '#96ffbe' : '#66788b', 'end');
+                panel.append('rect')
+                    .attr('x', x0).attr('y', y + 4).attr('height', 2).attr('rx', 1)
+                    .attr('width', Math.max(r.ops > 0 ? 2 : 0, (x1 - x0) * (Math.log1p(r.ops) / Math.log1p(peak))))
+                    .style('fill', '#96ffbe').style('opacity', 0.45);
+                y += 20;
+            });
+            return y;
+        };
+
+        panel.append('rect')
+            .attr('x', box.x)
+            .attr('y', box.y)
+            .attr('width', box.w)
+            .attr('height', box.h)
+            .attr('rx', 8)
+            .style('fill', 'rgba(8, 12, 20, 0.9)')
+            .style('stroke', 'rgba(230, 193, 90, 0.30)');
+
+        // One tile per collector window, newest on the right. Tone = log(calls/s) against
+        // the busiest window of any consumer, so the rows compare with each other.
+        const tileGap = 1;
+        const tileCols = Math.max(1, Math.min(this.kernelHistoryMax, Math.floor((x1 - x0 + tileGap) / (3.5 + tileGap))));
+        const tileW = (x1 - x0 - tileGap * (tileCols - 1)) / tileCols;
+        const windows = this.consumerHistory.slice(-tileCols);
+        const tileOffset = tileCols - windows.length;
+        const tilePeak = Math.max(1, ...windows.flatMap((w) => [...w.ops.values()]));
+        const spanS = windows.length ? Math.round((windows[windows.length - 1].t - windows[0].t) / 1000 + model.windowS) : 0;
+        panel.append('defs').append('filter').attr('id', 'archTileSoft')
+            .append('feGaussianBlur').attr('stdDeviation', 0.35);
+        const historyNames = () => {
+            const total = new Map();
+            windows.forEach((w) => w.ops.forEach((v, n) => total.set(n, (total.get(n) || 0) + v)));
+            return total;
+        };
+        const stripSection = (title, y) => {
+            const head = text(title, x0, y, 9, '#7f93a6', 'start', '0.8px');
+            panel.append('line')
+                .attr('x1', x0).attr('x2', x1).attr('y1', y + 5).attr('y2', y + 5)
+                .style('stroke', 'rgba(120, 140, 170, 0.22)');
+            const hint = text(`tile = ${model.windowS} s`, x1, y, 8, '#6f8098', 'end');
+            if (head.node().getComputedTextLength() + hint.node().getComputedTextLength() + 12 > x1 - x0) hint.remove();
+            return y + 20;
+        };
+        const strip = (names, label, y, current) => {
+            const vals = windows.map((w) => names.reduce((sum, n) => sum + (w.ops.get(n) || 0), 0));
+            text(clip(label).slice(0, Math.max(8, maxChars - 9)), x0, y, 10, '#d8e2ee');
+            text(current > 0 ? this.archRate(current) : 'idle now', x1, y, current > 0 ? 10 : 9, current > 0 ? '#96ffbe' : '#66788b', 'end');
+            const ty = y + 5;
+            const th = 9;
+            const tg = panel.append('g').attr('filter', 'url(#archTileSoft)');
+            for (let k = 0; k < tileCols; k += 1) {
+                const v = k >= tileOffset ? vals[k - tileOffset] : null;
+                tg.append('rect')
+                    .attr('x', x0 + k * (tileW + tileGap)).attr('y', ty)
+                    .attr('width', tileW).attr('height', th)
+                    .style('fill', v > 0
+                        ? this.historyTileTone(Math.log1p(v) / Math.log1p(tilePeak))
+                        : `rgba(214, 188, 108, ${v == null ? 0.04 : 0.1})`)
+                    .style('fill-opacity', v > 0 ? 0.78 : 1);
+            }
+            if (windows.length) {
+                panel.append('rect')
+                    .attr('x', x0 + (tileCols - 1) * (tileW + tileGap) - 0.5).attr('y', ty - 0.5)
+                    .attr('width', tileW + 1).attr('height', th + 1)
+                    .style('fill', 'none').style('stroke', '#dfe8f7').style('stroke-opacity', 0.55).style('stroke-width', 0.8);
+            }
+            const busy = vals.filter((v) => v > 0);
+            const tipLines = (event) => {
+                const [px] = d3.pointer(event, panel.node());
+                const k = Math.floor((px - x0) / (tileW + tileGap));
+                const w = k >= tileOffset && k < tileCols ? windows[k - tileOffset] : null;
+                const head = w ? [
+                    `${label} · ${Math.round((model.nowMs - w.t) / 1000)} s ago: ${vals[k - tileOffset] > 0 ? this.archRate(vals[k - tileOffset]) : 'no calls'}`,
+                    ''
+                ] : [];
+                return [
+                    ...head,
+                    windows.length
+                        ? `last ${windows.length} windows (${spanS} s): calls in ${busy.length} · max ${this.archRate(Math.max(0, ...busy))}`
+                        : 'history fills in as windows arrive',
+                    `tone = log of calls/s · brightest = ${this.archRate(tilePeak)}, the busiest window of any consumer`
+                ];
+            };
+            panel.append('rect')
+                .attr('x', x0 - 4).attr('y', y - 10).attr('width', x1 - x0 + 8).attr('height', th + 17)
+                .style('fill', 'transparent').style('cursor', 'crosshair')
+                .on('mouseenter mousemove', (event) => {
+                    if (!this.hoverCard) return;
+                    this.hoverCard.textContent = tipLines(event).join('\n');
+                    this.hoverCard.style.display = 'block';
+                    this.positionHoverCard(event);
+                })
+                .on('mouseleave', () => this.hideHoverCard());
+            return y + 28;
+        };
+
+        let y = box.y + 22;
+        const focused = this.archFocus?.id ? itemById.get(this.archFocus.id) : null;
+        if (focused) {
+            const { item, band } = focused;
+            text(this.archMorphTarget ? 'MORPH · CRYPTO PATH' : `FOCUS · ${band.title.split(' · ')[0]}`, x0, y, 9, '#e6c15a', 'start', '0.8px');
+            text(clip(item.label), x0, y + 24, 14, '#e8f0fa');
+            text(clip(item.hint || ''), x0, y + 42, 10, '#9db0c6');
+            text(clip(this.archStatusLine(item, model)), x0, y + 60, 9, item.state === 'live' ? '#96ffbe' : '#8fa3b8');
+            y += 88;
+            const parts = [...(model.stats.get(item.id)?.parts || new Map()).entries()]
+                .map(([name, p]) => ({ name: band.key === 'drivers' && p.lat ? `${name} · ${p.lat.toFixed(1)}µs` : name, ops: p.ops }))
+                .sort((a, b) => b.ops - a.ops);
+            if (band.key === 'consumers' && model.attributed && item.names?.length) {
+                y = stripSection(`LAST ${spanS || model.windowS} s`, y);
+                y = strip(item.names, item.label, y, item.rate) + 4;
+            }
+            if (parts.length) {
+                y = section(band.key === 'api' && model.attributed ? 'CALLERS NOW' : 'BREAKDOWN NOW', y);
+                y = barRows(parts, y, 8);
+            }
+            text(this.archMorphTarget ? 'CLOSE ribbon or re-click node' : 'click the node again to clear', x0, y + 10, 9, '#8fdcff');
+            return;
+        }
+
+        text(model.traced ? 'LIVE · KERNEL CRYPTO API' : 'ARCHITECTURE MAP', x0, y, 9, '#e6c15a', 'start', '0.8px');
+        if (!model.traced) {
+            text('kprobe collector not running', x0, y + 26, 11, '#e8f0fa');
+            text(clip('nodes and links show what the kernel can do,'), x0, y + 46, 10, '#9db0c6');
+            text(clip('not what it is doing now'), x0, y + 62, 10, '#9db0c6');
+            return;
+        }
+        const totals = model.totals;
+        text(this.archRate(totals.ops_per_sec), x0, y + 30, 20, '#e8f0fa');
+        text(`${(Number(totals.mb_per_sec) || 0).toFixed(2)} MB/s`, x1, y + 30, 11, '#9db0c6', 'end');
+        text(clip(`kprobe · ${model.probes.attached} probes · window ${model.windowS}s`), x0, y + 48, 9, '#7f93a6');
+        y += 74;
+
+        const unattributed = model.byConsumer.find((r) => r.name === 'unattributed');
+        const notes = ['WireGuard, random → lib/crypto, no tfm', 'kpp / akcipher → not probed'];
+        if (unattributed?.ops > 0) notes.push(`unattributed ${this.archRate(unattributed.ops)} · stack table clash`);
+        if (model.probes.detached.length) notes.push(`${model.probes.detached.length} shash probes detached · rate cap`);
+        if (model.attributed) {
+            const now = new Map(model.byConsumer.filter((r) => r.name !== 'unattributed').map((r) => [r.name, r.ops]));
+            const past = historyNames();
+            const names = [...new Set([...now.keys(), ...past.keys()])]
+                .sort((a, b) => ((now.get(b) || 0) - (now.get(a) || 0)) || ((past.get(b) || 0) - (past.get(a) || 0)));
+            const belowH = 20 + 40 + 20 + notes.length * 16;
+            const rowsFit = Math.max(1, Math.min(12, Math.floor((box.y + box.h - 12 - belowH - (y + 20)) / 28)));
+            const more = names.length > rowsFit ? ` · +${names.length - rowsFit}` : '';
+            y = stripSection(`CONSUMERS · LAST ${spanS || model.windowS} s${more}`, y);
+            if (names.length) names.slice(0, rowsFit).forEach((n) => { y = strip([n], n, y, now.get(n) || 0); });
+            else {
+                text('no Crypto API calls in this history', x0, y, 10, '#7f93a6');
+                y += 20;
+            }
+            y += 6;
+        } else {
+            text(clip('collector without consumer attribution (v1)'), x0, y, 10, '#8fa3b8');
+            y += 26;
+        }
+
+        y = section('TFM LIFECYCLE', y);
+        text(`alloc ${this.archRate(model.life.allocRate)} · free ${this.archRate(model.life.freeRate)}`, x0, y, 10, model.life.allocRate > 0 ? '#e6c15a' : '#7f93a6');
+        if (model.life.names.length) text(clip(model.life.names.join(' · ')), x0, y + 16, 9, '#8fa3b8');
+        y += 40;
+
+        y = section('NOT VISIBLE HERE', y);
+        notes.forEach((n) => {
+            text(clip(n), x0, y, 9, '#8fa3b8');
+            y += 16;
+        });
     }
 
     renderFlowMap(payload) {
@@ -7808,8 +8882,14 @@ class CryptoSubsystemVisualization {
             if (this.aesOverlay) this.closeAesOpsOverlay();
         }
 
-        const width = window.innerWidth;
-        const height = window.innerHeight;
+        const viewW = window.innerWidth;
+        const viewH = window.innerHeight;
+        const liveFlow = !['LINEAR_ANALYSIS', 'ARCHITECTURE', 'SCHEME', 'HANDSHAKE'].includes(this.activeCryptoView);
+        // A window too short for LIVE FLOW gets the shortest layout, scaled down whole.
+        const minLiveH = LIVE_FLOW_MIN_LAYOUT_H / (1 - LIVE_FLOW_BOTTOM_RESERVE / viewH);
+        const height = liveFlow && viewH < minLiveH ? Math.ceil(minLiveH) : viewH;
+        const width = viewW * (height / viewH);
+        this.liveViewScale = height / viewH;
         this.svg.attr('viewBox', `0 0 ${width} ${height}`);
         this.svg.selectAll('.crypto-flow-layer').remove();
 
@@ -7848,23 +8928,33 @@ class CryptoSubsystemVisualization {
         this.drawProtectedKernelZones(layer, payload, width, height);
 
         const sourceLanes = Array.isArray(payload.items) ? payload.items : [];
-        const lanes = sourceLanes.filter((lane) => (
+        const matchedLanes = sourceLanes.filter((lane) => (
             this.laneMatchesSelectedClients(lane)
             && this.laneMatchesSelectedRequester(lane)
             && this.laneMatchesSelectedImplementationClass(lane)
         ));
-        const topY = 172;
-        const protocolY = 265;
-        const cryptoY = 358;
-        const algoY = 452;
-        const endpointY = 532;
-
         const liveLayout = this.getCryptoLayout(width, height);
-        const startX = width * 0.14;
+        const [topY, protocolY, cryptoY, algoY] = liveLayout.flowRowsY;
+        const { endpointY } = liveLayout;
+        // Left gutter for the ACTIVE PATHS / RECENTLY CLOSED text; lanes start right of it.
+        const lx = 26;
+        const legendW = Math.max(120, Math.min(180, Math.floor(width * 0.11)));
+        const laneLeftX = lx + legendW + 12;
+        const startX = Math.max(width * 0.14, laneLeftX + 66);
         const flowRightX = Math.max(startX + 220, liveLayout.rightColumnX - 82);
         const usableWidth = Math.max(160, flowRightX - startX);
+        // Lanes closer than this cannot hold a readable node; the rest are counted, not drawn.
+        const minLaneStep = 108;
+        const lanes = matchedLanes.slice(0, Math.floor(usableWidth / minLaneStep) + 1);
+        const hiddenLanes = matchedLanes.length - lanes.length;
         const laneCount = Math.max(lanes.length, 1);
         const laneStep = laneCount > 1 ? usableWidth / (laneCount - 1) : 0;
+        const laneMaxW = (x) => Math.max(84, Math.min(
+            220,
+            laneCount > 1 ? laneStep - 12 : 220,
+            2 * (x - laneLeftX),
+            2 * (liveLayout.rightColumnX - 12 - x)
+        ));
 
         if (!lanes.length) {
             const selectedLabel = this.selectedClientFilters.size
@@ -7897,10 +8987,11 @@ class CryptoSubsystemVisualization {
             );
             const laneGroup = layer.append('g').attr('class', 'crypto-lane');
 
-            const pNode = this.drawNode(laneGroup, x, topY, lane.process, 'process', intensity, lane.palette, emphasis);
-            const protoNode = this.drawNode(laneGroup, x, protocolY, lane.protocol, 'protocol', intensity, lane.palette, emphasis);
-            const cNode = this.drawNode(laneGroup, x, cryptoY, 'crypto subsystem', 'crypto', intensity, lane.palette, emphasis);
-            const aNode = this.drawNode(laneGroup, x, algoY, lane.algorithm, 'algorithm', intensity, lane.palette, emphasis);
+            const nodeW = laneMaxW(x);
+            const pNode = this.drawNode(laneGroup, x, topY, lane.process, 'process', intensity, lane.palette, emphasis, nodeW);
+            const protoNode = this.drawNode(laneGroup, x, protocolY, lane.protocol, 'protocol', intensity, lane.palette, emphasis, nodeW);
+            const cNode = this.drawNode(laneGroup, x, cryptoY, nodeW >= 122 ? 'crypto subsystem' : 'kernel crypto', 'crypto', intensity, lane.palette, emphasis, nodeW);
+            const aNode = this.drawNode(laneGroup, x, algoY, lane.algorithm, 'algorithm', intensity, lane.palette, emphasis, nodeW);
 
             const p1 = [pNode.bottom, protoNode.top];
             const p2 = [protoNode.bottom, cNode.top];
@@ -7919,7 +9010,7 @@ class CryptoSubsystemVisualization {
                 emphasis
             );
 
-            laneGroup.append('text')
+            const endpointText = laneGroup.append('text')
                 .attr('x', x)
                 .attr('y', endpointY)
                 .attr('text-anchor', 'middle')
@@ -7928,6 +9019,19 @@ class CryptoSubsystemVisualization {
                 .style('fill', '#9ba5b4')
                 .style('letter-spacing', '0.2px')
                 .text(`pid:${lane.pid || '?'}  ${lane.endpoint || '-'}`);
+            const endpointW = laneCount > 1 ? laneStep - 8 : 260;
+            if (endpointText.node().getComputedTextLength() > endpointW) {
+                endpointText.text(`pid:${lane.pid || '?'}`);
+                this.clampSvgText(laneGroup.append('text')
+                    .attr('x', x)
+                    .attr('y', endpointY + 12)
+                    .attr('text-anchor', 'middle')
+                    .style('font-family', 'Share Tech Mono, monospace')
+                    .style('font-size', '10px')
+                    .style('fill', '#9ba5b4')
+                    .style('letter-spacing', '0.2px')
+                    .text(lane.endpoint || '-'), endpointW);
+            }
 
             if (lane.isNew || lane.isHot) {
                 laneGroup.append('text')
@@ -7949,9 +9053,9 @@ class CryptoSubsystemVisualization {
         });
 
         const legend = layer.append('g').attr('class', 'crypto-legend');
-        const lx = 26;
         const ly = 160;
-        legend.append('text')
+        const legendLine = (sel) => this.clampSvgText(sel, legendW);
+        legendLine(legend.append('text')
             .attr('x', lx)
             .attr('y', ly)
             .style('font-family', 'Share Tech Mono, monospace')
@@ -7972,17 +9076,29 @@ class CryptoSubsystemVisualization {
                             : null
                     ].filter(Boolean).join(' | ')})`
                     : 'ACTIVE PATHS'
-            );
+            ));
 
-        lanes.slice(0, 8).forEach((lane, idx) => {
-            legend.append('text')
+        // Protocol is the line colour (PROTOCOL COLORS above), so a line names only the ends.
+        const pathRows = lanes.slice(0, hiddenLanes > 0 ? 7 : 8);
+        pathRows.forEach((lane, idx) => {
+            legendLine(legend.append('text')
                 .attr('x', lx)
                 .attr('y', ly + 22 + idx * 15)
                 .style('font-family', 'Share Tech Mono, monospace')
                 .style('font-size', '10px')
                 .style('fill', lane.palette.label)
-                .text(`${lane.process} -> ${lane.protocol} -> ${lane.algorithm}`);
+                .text(`${lane.process} · ${lane.algorithm}`));
         });
+        const unlisted = matchedLanes.length - pathRows.length;
+        if (unlisted > 0) {
+            legend.append('text')
+                .attr('x', lx)
+                .attr('y', ly + 22 + pathRows.length * 15)
+                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-size', '10px')
+                .style('fill', '#8e98a9')
+                .text(`+${unlisted} more${hiddenLanes > 0 ? ' · no room' : ''}`);
+        }
 
         const goneY = ly + 165;
         legend.append('text')
@@ -7995,13 +9111,14 @@ class CryptoSubsystemVisualization {
 
         this.recentlyGone.slice(0, 5).forEach((item, idx) => {
             const age = Math.max(0, Math.round((Date.now() - item.at) / 1000));
-            legend.append('text')
+            const [proc, , alg] = String(item.label).split(' -> ');
+            legendLine(legend.append('text')
                 .attr('x', lx)
                 .attr('y', goneY + 16 + idx * 14)
                 .style('font-family', 'Share Tech Mono, monospace')
                 .style('font-size', '10px')
-            .style('fill', '#8e98a9')
-                .text(`- ${item.label} (${age}s)`);
+                .style('fill', '#8e98a9')
+                .text(`${age}s ${alg ? `${proc} · ${alg}` : item.label}`));
         });
     }
 
@@ -8041,6 +9158,7 @@ class CryptoSubsystemVisualization {
         // Keep telemetry fresh without tearing down and rebuilding the analytical SVG.
         this.lastPayload = normalized;
         this.syncOverlayForCurrentView();
+        this.updateAesLive();
     }
 
     getFallbackTelemetry() {
@@ -8268,6 +9386,7 @@ class CryptoSubsystemVisualization {
             .then((data) => {
                 if (!data || data.error) throw new Error(data?.error || 'No crypto telemetry');
                 const normalized = this.normalizeTelemetry(data);
+                this.ingestKernelTelemetry(normalized.meta || {});
                 this.renderTelemetryPayload(normalized);
 
                 if (this.terminatorNode) {
