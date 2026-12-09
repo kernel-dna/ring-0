@@ -125,17 +125,31 @@ def _parse_meminfo_kb():
 
 
 def _parse_vmstat_selected():
+    # pgpgin/pgpgout count KiB; pswp*, pgsteal_*, workingset_refault_* count pages.
     keys = {
         "pgscan_kswapd",
         "pgscan_direct",
+        "pgscan_anon",
+        "pgscan_file",
         "pgsteal_kswapd",
         "pgsteal_direct",
+        "pgsteal_anon",
+        "pgsteal_file",
         "pgfault",
         "pgmajfault",
+        "pgpgin",
+        "pgpgout",
+        "pswpin",
+        "pswpout",
+        "pgactivate",
+        "pgdeactivate",
+        "workingset_refault_anon",
+        "workingset_refault_file",
         "compact_stall",
         "oom_kill",
     }
     out = {}
+    allocstall = None
     try:
         with open("/proc/vmstat", "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
@@ -143,12 +157,20 @@ def _parse_vmstat_selected():
                 if len(parts) != 2:
                     continue
                 key = parts[0].strip()
+                if key.startswith("allocstall_"):
+                    try:
+                        allocstall = (allocstall or 0) + int(parts[1])
+                    except ValueError:
+                        pass
+                    continue
                 if key not in keys:
                     continue
                 try:
                     out[key] = int(parts[1])
                 except ValueError:
                     continue
+        if allocstall is not None:
+            out["allocstall"] = allocstall
     except OSError as exc:
         log_event(
             logger,
@@ -159,6 +181,83 @@ def _parse_vmstat_selected():
             operation="_parse_vmstat_selected",
             event_data={"error": str(exc)},
         )
+    return out
+
+
+def _lru_gen_enabled():
+    # Multi-gen LRU ages pages by generation; pgactivate/pgdeactivate then barely move.
+    try:
+        with open("/sys/kernel/mm/lru_gen/enabled", "r", encoding="utf-8", errors="ignore") as f:
+            return bool(int(f.read().strip() or "0", 16) & 1)
+    except (OSError, ValueError):
+        return False
+
+
+_ZONE_COUNTERS = {
+    "spanned": "spanned",
+    "present": "present",
+    "managed": "managed",
+    "nr_free_pages": "free",
+    "nr_zone_active_anon": "active_anon",
+    "nr_zone_inactive_anon": "inactive_anon",
+    "nr_zone_active_file": "active_file",
+    "nr_zone_inactive_file": "inactive_file",
+    "nr_zone_unevictable": "unevictable",
+    "nr_zone_write_pending": "write_pending",
+}
+
+
+def _parse_memory_zones():
+    # Pages per zone from /proc/zoneinfo; free blocks per order from /proc/buddyinfo.
+    # Both are world-readable. Where a page sits inside a zone needs /proc/kpageflags (root).
+    zones = []
+    try:
+        with open("/proc/zoneinfo", "r", encoding="utf-8", errors="ignore") as f:
+            cur = None
+            for line in f:
+                parts = line.split()
+                if not parts:
+                    continue
+                if parts[0] == "Node" and len(parts) >= 4 and parts[2] == "zone":
+                    cur = {"node": int(parts[1].rstrip(",")), "name": parts[3], "start_pfn": 0}
+                    zones.append(cur)
+                    continue
+                if cur is None or len(parts) < 2:
+                    continue
+                key = parts[0]
+                if key == "pages" and parts[1] == "free":
+                    continue
+                if key == "start_pfn:":
+                    cur["start_pfn"] = int(parts[1])
+                elif key in _ZONE_COUNTERS and parts[1].lstrip("-").isdigit():
+                    cur[_ZONE_COUNTERS[key]] = int(parts[1])
+    except (OSError, ValueError) as exc:
+        log_event(
+            logger,
+            "DEBUG",
+            "Failed to read /proc/zoneinfo",
+            event_dataset="kernel_ai.app",
+            component="services.processes_runtime",
+            operation="_parse_memory_zones",
+            event_data={"error": str(exc)},
+        )
+        return []
+    buddy = {}
+    try:
+        with open("/proc/buddyinfo", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 5 or parts[0] != "Node" or parts[2] != "zone":
+                    continue
+                buddy[(int(parts[1].rstrip(",")), parts[3])] = [int(v) for v in parts[4:] if v.isdigit()]
+    except (OSError, ValueError):
+        buddy = {}
+    out = []
+    for z in zones:
+        if int(z.get("present") or 0) <= 0:
+            continue
+        z["buddy"] = buddy.get((z["node"], z["name"]), [])
+        out.append(z)
     return out
 
 
@@ -332,6 +431,8 @@ def _build_procfs_map(sampled_pid_count: int, network_count: int, memory_visual:
         ("/proc/meminfo", "memory", 1),
         ("/proc/vmstat", "memory", len((memory_visual.get("kernel_memory_state") or {}).get("vmstat") or {})),
         ("/proc/pressure/memory", "memory", len((memory_visual.get("kernel_memory_state") or {}).get("psi_memory") or {})),
+        ("/proc/zoneinfo", "memory", len(memory_visual.get("zones") or [])),
+        ("/proc/buddyinfo", "memory", sum(1 for z in (memory_visual.get("zones") or []) if z.get("buddy"))),
         ("/proc/sys/kernel/yama/ptrace_scope", "security", 1),
         ("/proc/interrupts", "devices", 1),
     ]
@@ -571,25 +672,9 @@ def _build_memory_process_pressure(syscall_nodes, meminfo_kb):
             "psi_memory": psi,
             "vmstat": vmstat,
             "psi_factor": round(psi_factor, 4),
+            "lru_gen": _lru_gen_enabled(),
         },
     )
-
-
-def _memory_strip_blocks(kind, kb_k, mem_total_kb, n_blocks, seed0):
-    mem_total_kb = max(1, int(mem_total_kb))
-    kb_k = max(0, int(kb_k))
-    weights = []
-    for i in range(n_blocks):
-        v = (((seed0 + i * 104729) % 1000) + 40) / 1040.0
-        weights.append(v)
-    sw = sum(weights)
-    share = kb_k / float(mem_total_kb)
-    blocks = []
-    for i in range(n_blocks):
-        w = weights[i] / sw
-        heat = min(1.0, 0.05 + min(0.92, share * 2.0) + (((seed0 + i * 31) % 15) / 120.0))
-        blocks.append({"w": round(w, 6), "heat": round(heat, 4), "kind": kind})
-    return blocks
 
 
 def _build_memory_visual_rows(meminfo_kb, syscall_nodes, vm, swap):
@@ -601,7 +686,6 @@ def _build_memory_visual_rows(meminfo_kb, syscall_nodes, vm, swap):
         except (TypeError, ValueError):
             mt = 1
 
-    seed_base = (mt % 100000) + int(mi.get("Active", 0) or 0) % 50000
     row_specs = [
         ("buffers", "buffers", mi.get("Buffers", 0)),
         ("cached", "page cache", mi.get("Cached", 0)),
@@ -649,11 +733,7 @@ def _build_memory_visual_rows(meminfo_kb, syscall_nodes, vm, swap):
             continue
         if sk == "swap" and kb <= 0:
             continue
-        sk_seed = sum(ord(c) for c in sk) * 31 + len(sk)
-        n_blocks = 22 + (seed_base % 11) + (sk_seed % 9)
-        seed0 = seed_base + (sk_seed % 100000)
-        blocks = _memory_strip_blocks(sk, kb, mt, n_blocks, seed0)
-        rows.append({"id": sk, "label": label, "kb": kb, "pct_of_ram": round(100.0 * kb / float(mt), 2) if mt else 0.0, "blocks": blocks})
+        rows.append({"id": sk, "label": label, "kb": kb, "pct_of_ram": round(100.0 * kb / float(mt), 2) if mt else 0.0, "blocks": []})
 
     top_tasks = sorted(syscall_nodes, key=lambda x: int(x.get("rss_bytes") or 0), reverse=True)[:6]
     if top_tasks:
@@ -665,9 +745,7 @@ def _build_memory_visual_rows(meminfo_kb, syscall_nodes, vm, swap):
             if rss <= 0:
                 continue
             w = rss / float(tr_bytes)
-            mp = float(p.get("memory_percent") or 0.0)
-            heat = min(1.0, 0.2 + (mp / 100.0) * 0.75 + (rss / float(tr_bytes)) * 0.15)
-            task_blocks.append({"w": round(w, 6), "heat": round(heat, 4), "kind": "task", "pid": int(p.get("pid") or 0), "name": str(p.get("name") or "")[:14]})
+            task_blocks.append({"w": round(w, 6), "kind": "task", "pid": int(p.get("pid") or 0), "name": str(p.get("name") or "")[:14]})
         if task_blocks:
             sw = sum(b["w"] for b in task_blocks)
             if sw > 0:
@@ -700,6 +778,25 @@ def _build_memory_visual_rows(meminfo_kb, syscall_nodes, vm, swap):
         "swap_used_mb": round(swap_used / 1024.0, 1) if swap_tot else 0.0,
         "source": "proc_meminfo+psutil+v2",
     }
+    # MemTotal without overlaps: the LRU lists (shmem sits on the anon ones,
+    # buffers and dirty pages on the file ones), then what is off them.
+    split = {
+        "active_anon_mb": "Active(anon)",
+        "inactive_anon_mb": "Inactive(anon)",
+        "active_file_mb": "Active(file)",
+        "inactive_file_mb": "Inactive(file)",
+        "unevictable_mb": "Unevictable",
+        "free_mb": "MemFree",
+        "shmem_mb": "Shmem",
+        "kernel_stack_mb": "KernelStack",
+        "page_tables_mb": "PageTables",
+        "percpu_mb": "Percpu",
+        "swap_total_mb": "SwapTotal",
+        "swap_cached_mb": "SwapCached",
+    }
+    for out_key, field in split.items():
+        if field in mi:
+            summary[out_key] = round(int(mi.get(field) or 0) / 1024.0, 2)
     return rows, summary
 
 
@@ -964,11 +1061,15 @@ def collect_processes_realtime():
         )
         memory_visual = {
             "layout": "strips",
+            # Counters are cumulative; rates come from two samples and their times.
+            "sampled_ms": int(datetime.now().timestamp() * 1000),
             "rows": strip_rows,
             "summary": mem_summary,
             "process_pressure": process_pressure,
             "kernel_memory_workers": kernel_memory_workers,
             "kernel_memory_state": kernel_memory_state,
+            "zones": _parse_memory_zones(),
+            "page_kib": max(1, int(os.sysconf("SC_PAGE_SIZE") // 1024)),
         }
     except (psutil.Error, OSError, ValueError, TypeError) as exc:
         log_event(
