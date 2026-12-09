@@ -48,12 +48,27 @@ svg {
 .tag-icon {
     cursor: pointer;
     opacity: 0.9;
+    pointer-events: none !important;
     transition: opacity 0.3s ease;
 }
 
-.tag-icon:hover {
+.tag-icon:hover,
+.tag-icon.is-ns-hover {
     opacity: 1;
     filter: brightness(1.2);
+}
+
+svg > path:not(.bezier-curve),
+svg > circle:not(.central-circle-door):not(.file-endpoint):not(.menu-item),
+svg > line,
+svg > text,
+svg > image,
+svg > rect:not([class*="-scrim"]):not(.kai-hit) {
+    pointer-events: none;
+}
+
+svg > line.connection-line {
+    pointer-events: none !important;
 }
 
 /* Connection lines */
