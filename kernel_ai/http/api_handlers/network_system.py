@@ -64,6 +64,7 @@ def network_stack_realtime():
             network_stack_prev=get_state_container(current_app).network_stack_prev,
             prefer_local=request.args.get("local"),
             prefer_remote=request.args.get("remote"),
+            net_since=request.args.get("net_since", type=int),
         )
     )
 

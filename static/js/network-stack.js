@@ -81,15 +81,9 @@ class NetworkStackVisualization {
         this.layersPanelNode = null;
         this.chipLayerNode = null;
         this.viewDensityMode = 'detailed';
-        this.puzzleDetailMode = 'overview';
         this.noiseDetailMode = 'dense';
         this.readMode = 'forensics';
-        this.galaxyPanelNode = null;
-        this.galaxyNodes = {};
-        this.galaxyExplainNode = null;
-        this.selectedGalaxy = 'state';
-        this.galaxyStateData = null;
-        this.lifecyclePanelNode = null;
+        this.layerMapPanelNode = null;
         this.ipMapPinned = false;
         this.ipMorphTarget = null; // { kind:'route'|'neigh'|'flow', ... }
         this.ipMapFrozen = null;   // snapshot while morph/IP drill is being read
@@ -104,8 +98,7 @@ class NetworkStackVisualization {
         this.sockFrozen = null;      // { socket_api, flow }
         this.flowFollow = null;      // { remote, local, proto, ip, port } from ?remote=
         this._flowFollowApplied = false;
-        // Path-distance ray: same plane as layer noise arms, but hops → peer.
-        this.pathHopRig = null;
+        // Hop count to the active peer, shown on the PATH card.
         this.pathHopRemote = null;
         this.pathHopData = null;
         this.pathHopCache = new Map();
@@ -123,88 +116,6 @@ class NetworkStackVisualization {
         this.packetMorphCtx = null;
         this.packetMorphTag = null;
         this.packetMorphPulse = 0;
-        this.packetLifecycleStages = [
-            'NIC RX',
-            'IRQ',
-            'NAPI',
-            'SKB',
-            'XDP/TC',
-            'PREROUTING',
-            'CONNTRACK',
-            'ROUTING',
-            'TCP/UDP',
-            'SOCKET',
-            'PROCESS'
-        ];
-        this.txLifecycleStages = [
-            'PROCESS',
-            'SOCKET',
-            'TCP/UDP',
-            'ROUTING',
-            'CONNTRACK',
-            'POSTROUTING',
-            'TC EGRESS',
-            'NIC TX'
-        ];
-        this.puzzleCoreNodes = [
-            { id: 'hardware', label: 'Hardware', tags: 'NIC/RXTX/DMA/PHY' },
-            { id: 'interrupt', label: 'Interrupt', tags: 'hardirq/softirq' },
-            { id: 'napi', label: 'NAPI', tags: 'net_rx_action/poll' },
-            { id: 'skb', label: 'sk_buff', tags: 'packet+metadata' },
-            { id: 'xdp', label: 'XDP', tags: 'AF_XDP/eBPF fast path' },
-            { id: 'tc', label: 'TC', tags: 'qdisc/classifier' },
-            { id: 'netfilter', label: 'Netfilter', tags: 'PREROUTING..POSTROUTING' },
-            { id: 'conntrack', label: 'nf_conntrack', tags: 'NEW/ESTABLISHED' },
-            { id: 'routing', label: 'Routing', tags: 'FIB/policy/ECMP' },
-            { id: 'ip', label: 'IP', tags: 'IPv4/IPv6/ICMP' },
-            { id: 'transport', label: 'TCP/UDP', tags: 'cwnd/rtt/retrans' },
-            { id: 'socket', label: 'Socket', tags: 'sock/socket lookup' },
-            { id: 'process', label: 'Process', tags: 'epoll/fd/wakeup' }
-        ];
-        this.puzzleSideNodes = [
-            { id: 'l2', label: 'Bridge/VLAN/Neighbor', tags: 'bridge/FDB/ARP/NDP' },
-            { id: 'tunnel', label: 'Tunnel', tags: 'VXLAN/GRE/GENEVE/WG' },
-            { id: 'namespace', label: 'Namespace', tags: 'netns/veth/CNI' },
-            { id: 'cgroup', label: 'cgroups net', tags: 'limits/accounting' },
-            { id: 'ebpf', label: 'eBPF', tags: 'XDP/TC/socket/tracing' },
-            { id: 'security', label: 'Security', tags: 'SELinux/AppArmor/seccomp' },
-            { id: 'crypto', label: 'Crypto', tags: 'TLS/IPsec/WireGuard' },
-            { id: 'observability', label: 'Observability', tags: 'tracepoints/perf/netlink' },
-            { id: 'userspace', label: 'Userspace Interfaces', tags: 'netlink/sysctl/procfs/sysfs' }
-        ];
-        this.lifecycleStageToNode = {
-            'NIC RX': 'hardware',
-            'IRQ': 'interrupt',
-            'NAPI': 'napi',
-            'SKB': 'skb',
-            'XDP/TC': 'xdp',
-            'PREROUTING': 'netfilter',
-            'CONNTRACK': 'conntrack',
-            'ROUTING': 'routing',
-            'TCP/UDP': 'transport',
-            'SOCKET': 'socket',
-            'PROCESS': 'process'
-        };
-        this.coreToSideLinks = {
-            hardware: ['l2', 'observability'],
-            interrupt: ['ebpf', 'observability'],
-            napi: ['ebpf', 'observability'],
-            skb: ['l2', 'tunnel', 'namespace'],
-            xdp: ['ebpf', 'security'],
-            tc: ['ebpf', 'cgroup', 'security'],
-            netfilter: ['security', 'crypto', 'userspace'],
-            conntrack: ['security', 'userspace', 'observability'],
-            routing: ['namespace', 'tunnel', 'userspace'],
-            ip: ['l2', 'tunnel', 'crypto'],
-            transport: ['cgroup', 'security', 'observability'],
-            socket: ['namespace', 'cgroup', 'userspace'],
-            process: ['userspace', 'security', 'observability']
-        };
-        this.sideClusters = [
-            { id: 'data', label: 'Data plane', nodes: ['l2', 'tunnel', 'namespace', 'cgroup'] },
-            { id: 'policy', label: 'Policy plane', nodes: ['security', 'crypto', 'ebpf'] },
-            { id: 'control', label: 'Control/Insight', nodes: ['observability', 'userspace'] }
-        ];
         this.raycaster = null;
         this.mouse = new THREE.Vector2();
         this.mouseMoveHandler = null;
@@ -267,7 +178,6 @@ class NetworkStackVisualization {
         this.scene.add(key);
 
         this.createLayerStack();
-        this.buildPeerBranchRig();
         this.createPacket();
         this.createFlowParticles();
         this.createOverlayUI();
@@ -281,6 +191,7 @@ class NetworkStackVisualization {
             if (event.key !== 'Escape') return;
             if (this.bbrOpen) this.closeBbrOverlay();
             else if (this.drillLayerId) this.closeLayerDrilldown();
+            else if (this.hairpin?.jukebox?.inspect) this.hairpin.unfollow();
         };
         window.addEventListener('keydown', this.keyHandler);
 
@@ -319,6 +230,9 @@ class NetworkStackVisualization {
         const towerProfile = [0.96, 1.36, 1.5, 1.34, 1.14, 0.96, 0.82];
         const plateHeight = 0.44;
         const plateFacets = 16;
+        if (typeof window.NetworkHairpin === 'function') {
+            this.hairpin = new window.NetworkHairpin(this);
+        }
 
         layerDefs.forEach((def, i) => {
             const material = new THREE.MeshPhongMaterial({
@@ -352,42 +266,49 @@ class NetworkStackVisualization {
             strip.position.set(0, def.y, layerDepth * 0.34);
             this.scene.add(strip);
 
-            const noiseRig = this.createLayerNoiseRig(def, layerDepth);
+            const noiseRig = this.hairpin ? null : this.createLayerNoiseRig(def, layerDepth);
 
             // Central stack tower: a faceted plate per layer (the "figure").
+            // With the hairpin there is no tower, but the radius stays: the
+            // hairpin keeps inside it.
             const plateRadius = towerProfile[i] || 0.8;
-            const plateGroup = new THREE.Group();
-            plateGroup.position.set(0, def.y, 0);
+            let plateGroup = null;
+            let plateFill = null;
+            let plateEdge = null;
+            if (!this.hairpin) {
+                plateGroup = new THREE.Group();
+                plateGroup.position.set(0, def.y, 0);
 
-            const plateGeom = new THREE.CylinderGeometry(plateRadius, plateRadius, plateHeight, plateFacets, 1, false);
-            const plateFill = new THREE.Mesh(
-                plateGeom,
-                new THREE.MeshPhongMaterial({
-                    color: 0x244154,
-                    transparent: true,
-                    opacity: 0.22,
-                    shininess: 80,
-                    emissive: new THREE.Color(0x58b6d8),
-                    emissiveIntensity: 0.12
-                })
-            );
-            plateGroup.add(plateFill);
+                const plateGeom = new THREE.CylinderGeometry(plateRadius, plateRadius, plateHeight, plateFacets, 1, false);
+                plateFill = new THREE.Mesh(
+                    plateGeom,
+                    new THREE.MeshPhongMaterial({
+                        color: 0x244154,
+                        transparent: true,
+                        opacity: 0.22,
+                        shininess: 80,
+                        emissive: new THREE.Color(0x58b6d8),
+                        emissiveIntensity: 0.12
+                    })
+                );
+                plateGroup.add(plateFill);
 
-            const plateEdge = new THREE.LineSegments(
-                new THREE.EdgesGeometry(plateGeom),
-                new THREE.LineBasicMaterial({ color: 0xbfe6f2, transparent: true, opacity: 0.85 })
-            );
-            plateGroup.add(plateEdge);
+                plateEdge = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(plateGeom),
+                    new THREE.LineBasicMaterial({ color: 0xbfe6f2, transparent: true, opacity: 0.85 })
+                );
+                plateGroup.add(plateEdge);
 
-            // Inner drum (double-rim turbine detail).
-            const innerGeom = new THREE.CylinderGeometry(plateRadius * 0.6, plateRadius * 0.6, plateHeight * 1.18, plateFacets, 1, false);
-            const innerEdge = new THREE.LineSegments(
-                new THREE.EdgesGeometry(innerGeom),
-                new THREE.LineBasicMaterial({ color: 0x6fb6cf, transparent: true, opacity: 0.45 })
-            );
-            plateGroup.add(innerEdge);
+                // Inner drum (double-rim turbine detail).
+                const innerGeom = new THREE.CylinderGeometry(plateRadius * 0.6, plateRadius * 0.6, plateHeight * 1.18, plateFacets, 1, false);
+                const innerEdge = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(innerGeom),
+                    new THREE.LineBasicMaterial({ color: 0x6fb6cf, transparent: true, opacity: 0.45 })
+                );
+                plateGroup.add(innerEdge);
 
-            this.scene.add(plateGroup);
+                this.scene.add(plateGroup);
+            }
 
             mesh.userData.layerId = def.id;
             this.layerMeshes.push(mesh);
@@ -400,6 +321,11 @@ class NetworkStackVisualization {
                 strip.visible = false;
             }
         });
+
+        if (this.hairpin) {
+            this.hairpin.build();
+            return;
+        }
 
         const flowLine = new THREE.Line(
             new THREE.BufferGeometry().setFromPoints([
@@ -862,25 +788,6 @@ class NetworkStackVisualization {
         }
     }
 
-    disposePathHopRig() {
-        const rig = this.pathHopRig;
-        if (!rig) return;
-        this.disposeSceneObject(rig.hub);
-        this.disposeSceneObject(rig.ring);
-        this.disposeSceneObject(rig.arm);
-        this.disposeSceneObject(rig.tip);
-        (rig.beads || []).forEach((b) => this.disposeSceneObject(b));
-        (rig.segments || []).forEach((s) => this.disposeSceneObject(s));
-        (rig.fan || []).forEach((ray) => {
-            this.disposeSceneObject(ray.rod);
-            this.disposeSceneObject(ray.dot);
-        });
-        (rig.tags || []).forEach((tag) => {
-            if (tag?.sprite) this.disposeSceneObject(tag.sprite);
-        });
-        this.pathHopRig = null;
-    }
-
     getActivePeerIp() {
         if (this.flowFollow?.ip) return String(this.flowFollow.ip).trim();
         const remote = this.telemetryData?.flow?.remote;
@@ -899,24 +806,14 @@ class NetworkStackVisualization {
             this.showSnapshotVisitor();
             return;
         }
-        if (this.pathHopRemote === peerIp && this.pathHopRig) {
-            this.updatePathHopHud(this.pathHopData);
+        if (this.pathHopRemote === peerIp) {
+            if (this.pathHopPending !== peerIp) this.updatePathHopHud(this.pathHopData);
             return;
         }
-        if (this.pathHopPending === peerIp && this.pathHopRig) return;
 
         this.pathHopRemote = peerIp;
         this.pathHopPending = peerIp;
         this.updatePathHopHud({ remote_ip: peerIp, hop_count: null, status: 'probe' });
-
-        this.rebuildPathHopRig({
-            remote_ip: peerIp,
-            hop_count: 0,
-            hops: [],
-            reached: false,
-            note: 'probing path…',
-            status: 'probe'
-        });
 
         const cached = this.pathHopCache.get(peerIp);
         const fetchPromise = cached
@@ -944,7 +841,6 @@ class NetworkStackVisualization {
             if (this.pathHopRemote !== peerIp) return;
             this.pathHopPending = null;
             this.pathHopData = payload || { remote_ip: peerIp, hops: [], hop_count: 0 };
-            this.rebuildPathHopRig(this.pathHopData);
             this.updatePathHopHud(this.pathHopData);
         });
     }
@@ -952,13 +848,12 @@ class NetworkStackVisualization {
     showSnapshotVisitor() {
         const visitor = (this.distanceData || NetworkStackVisualization.DISTANCE_MOCK).visitor;
         if (!visitor?.address) {
-            this.disposePathHopRig();
             this.pathHopRemote = null;
             this.pathHopData = null;
             this.updatePathHopHud(null);
             return;
         }
-        if (this.pathHopRemote === visitor.address && this.pathHopRig) return;
+        if (this.pathHopRemote === visitor.address && this.pathHopData) return;
         const hops = Math.max(1, Number(visitor.hops) || 1);
         // No traceroute probe here: the hop count comes from the TTL the client
         // itself delivered, which is why this works for a peer that has already
@@ -978,180 +873,7 @@ class NetworkStackVisualization {
         this.pathHopRemote = visitor.address;
         this.pathHopPending = null;
         this.pathHopData = trace;
-        this.rebuildPathHopRig(trace);
         this.updatePathHopHud(trace);
-    }
-
-    rebuildPathHopRig(trace) {
-        if (!this.scene) return;
-        this.disposePathHopRig();
-
-        const peerIp = String(trace?.remote_ip || this.pathHopRemote || '').trim();
-        const hops = Array.isArray(trace?.hops) ? trace.hops.filter((h) => h && h.target != null) : [];
-        const hopCount = hops.length || Number(trace?.hop_count) || 0;
-        const probing = trace?.status === 'probe' || (hopCount === 0 && !trace?.note);
-        const errored = Boolean(trace?.note) && hopCount === 0 && !probing;
-
-        // Same horizontal plane language as layer noise arms (IP = routing plane).
-        const ipY = this.layerMap?.ip ?? 0.05;
-        const hubPos = new THREE.Vector3(0.14, ipY, -0.08);
-        const visualHops = Math.max(1, Math.min(12, hopCount || (probing || errored ? 3 : 1)));
-        const armLen = 1.55 + visualHops * 0.42;
-        const end = new THREE.Vector3(
-            hubPos.x + armLen,
-            ipY + 0.02,
-            hubPos.z + 0.35
-        );
-
-        // High-contrast red so the path ray reads against the cyan tower noise.
-        const pathRed = 0xe0564e;
-        const pathRedHot = 0xff6a5c;
-        const pathRedDim = 0xa04038;
-
-        const hub = new THREE.Mesh(
-            new THREE.SphereGeometry(0.09, 14, 14),
-            new THREE.MeshBasicMaterial({
-                color: pathRedHot,
-                transparent: true,
-                opacity: 0.92
-            })
-        );
-        hub.position.copy(hubPos);
-        this.scene.add(hub);
-
-        const ring = new THREE.Mesh(
-            new THREE.TorusGeometry(0.2, 0.016, 8, 28),
-            new THREE.MeshBasicMaterial({
-                color: pathRed,
-                transparent: true,
-                opacity: 0.75
-            })
-        );
-        ring.position.copy(hubPos);
-        ring.rotation.x = Math.PI / 2;
-        this.scene.add(ring);
-
-        const arm = this.createRodBetween(hubPos, end, 0.028, pathRed, probing ? 0.55 : 0.88);
-
-        const tip = new THREE.Mesh(
-            new THREE.SphereGeometry(0.11, 12, 12),
-            new THREE.MeshBasicMaterial({
-                color: errored ? 0xff3030 : (probing ? pathRedDim : pathRedHot),
-                transparent: true,
-                opacity: 0.95
-            })
-        );
-        tip.position.copy(end);
-        this.scene.add(tip);
-
-        const beads = [];
-        const segments = [];
-        const tags = [];
-        const hopNodes = hops.length
-            ? hops
-            : Array.from({ length: visualHops }, (_, i) => ({
-                hop: i + 1,
-                target: probing ? '…' : (errored ? '?' : peerIp),
-                rtt_ms: null,
-                provisional: true
-            }));
-
-        hopNodes.forEach((hop, idx) => {
-            const t = (idx + 1) / (hopNodes.length + 1);
-            const pos = hubPos.clone().lerp(end, t);
-            const unknown = hop.target === '*' || hop.target === '?' || hop.target === '…';
-            const bead = new THREE.Mesh(
-                new THREE.SphereGeometry(unknown ? 0.036 : 0.052, 10, 10),
-                new THREE.MeshBasicMaterial({
-                    color: unknown ? pathRedDim : pathRedHot,
-                    transparent: true,
-                    opacity: unknown ? 0.45 : 0.95
-                })
-            );
-            bead.position.copy(pos);
-            bead.userData = { hop, t };
-            this.scene.add(bead);
-            beads.push(bead);
-
-            // Tiny lateral stub — same "ray with point" grammar as layer noise.
-            const stubEnd = pos.clone().add(new THREE.Vector3(
-                0.08 + (idx % 2) * 0.06,
-                (idx % 2 === 0 ? 0.12 : -0.1),
-                (idx % 2 === 0 ? 0.22 : -0.18)
-            ));
-            const stub = this.createRodBetween(pos, stubEnd, 0.01, pathRed, 0.55);
-            if (stub) segments.push(stub);
-            const stubDot = new THREE.Mesh(
-                new THREE.SphereGeometry(0.028, 8, 8),
-                new THREE.MeshBasicMaterial({
-                    color: pathRed,
-                    transparent: true,
-                    opacity: 0.7
-                })
-            );
-            stubDot.position.copy(stubEnd);
-            this.scene.add(stubDot);
-            beads.push(stubDot);
-
-            const showTag = !hop.provisional && (idx === 0 || idx === hopNodes.length - 1 || hopNodes.length <= 5);
-            if (showTag) {
-                const rtt = hop.rtt_ms != null ? `${Number(hop.rtt_ms).toFixed(1)}ms` : '—';
-                const tag = this.createSignalTagSprite(`h${hop.hop} ${hop.target}\n${rtt}`);
-                if (tag?.sprite) {
-                    tag.sprite.position.copy(pos.clone().add(new THREE.Vector3(0.05, 0.16, 0.05)));
-                    tag.sprite.scale.set(1.05, 0.26, 1);
-                    tags.push(tag);
-                }
-            }
-        });
-
-        // The fan the reference calls "layers on path": an inbound connection
-        // really does traverse all seven, so every layer gets a ray. They land
-        // at z = 0.55 rather than 0 to sit in front of the plane the leader
-        // beams are projected from.
-        const fan = [];
-        this.layers.forEach((layer, order) => {
-            const land = new THREE.Vector3((layer.plateRadius || 0.9) + 0.05, layer.y, 0.55);
-            const rod = this.createRodBetween(end, land, 0.008, pathRed, probing ? 0.12 : 0.2);
-            const dot = new THREE.Mesh(
-                new THREE.SphereGeometry(0.034, 8, 8),
-                new THREE.MeshBasicMaterial({ color: pathRedHot, transparent: true, opacity: 0.3 })
-            );
-            dot.position.copy(land);
-            this.scene.add(dot);
-            // Bottom-up: the packet arrives at the wire and climbs.
-            fan.push({ rod, dot, order: this.layers.length - 1 - order });
-        });
-
-        const tipLabel = probing
-            ? `path → ${peerIp}\nprobing…`
-            : (errored
-                ? `path → ${peerIp}\n${String(trace?.note || 'unavailable').slice(0, 28)}`
-                : `peer ${peerIp}\n${hopCount} hop${hopCount === 1 ? '' : 's'}`);
-        const tipTag = this.createSignalTagSprite(tipLabel);
-        if (tipTag?.sprite) {
-            tipTag.sprite.position.copy(end.clone().add(new THREE.Vector3(0.12, 0.22, 0.08)));
-            tipTag.sprite.scale.set(1.25, 0.3, 1);
-            tags.push(tipTag);
-        }
-
-        this.pathHopRig = {
-            hub,
-            ring,
-            arm,
-            tip,
-            beads,
-            segments,
-            tags,
-            fan,
-            hubPos: hubPos.clone(),
-            end: end.clone(),
-            hopCount,
-            peerIp,
-            probing,
-            errored,
-            phase: 0
-        };
     }
 
     updatePathHopHud(trace) {
@@ -1176,182 +898,6 @@ class NetworkStackVisualization {
         }
         const reached = trace.reached ? '✓' : '~';
         value.textContent = `${hops} hops ${reached}`;
-    }
-
-    updatePathHopRig(dt) {
-        const rig = this.pathHopRig;
-        if (!rig) return;
-        rig.phase += dt;
-        if (rig.ring) rig.ring.rotation.z += dt * 0.45;
-        if (rig.hub?.material) {
-            rig.hub.material.opacity = 0.78 + 0.18 * Math.sin(rig.phase * 2.8);
-        }
-        if (rig.tip?.material) {
-            rig.tip.material.opacity = 0.82 + 0.16 * Math.sin(rig.phase * 3.4);
-            const s = 1 + 0.12 * Math.sin(rig.phase * 2.4);
-            rig.tip.scale.setScalar(s);
-        }
-        if (rig.arm?.material) {
-            rig.arm.material.opacity = rig.probing
-                ? 0.45 + 0.25 * (0.5 + 0.5 * Math.sin(rig.phase * 4.2))
-                : 0.75 + 0.15 * (0.5 + 0.5 * Math.sin(rig.phase * 1.8));
-            rig.arm.material.color?.setHex?.(0xe0564e);
-        }
-        (rig.beads || []).forEach((bead, idx) => {
-            if (!bead?.material) return;
-            const pulse = 0.5 + 0.5 * Math.sin(rig.phase * 3.0 + idx * 0.55);
-            bead.material.opacity = 0.55 + pulse * 0.4;
-        });
-        // One ray at a time climbs the fan, so seven overlapping rods never read
-        // as a solid wash across the right-hand readout beams.
-        (rig.fan || []).forEach((ray) => {
-            if (!ray.rod?.material) return;
-            const wave = (rig.phase * 0.85) % (rig.fan.length + 1.4);
-            const near = Math.max(0, 1 - Math.abs(wave - ray.order) * 1.6);
-            ray.rod.material.opacity = (rig.probing ? 0.1 : 0.17) + near * 0.62;
-            if (ray.dot?.material) ray.dot.material.opacity = 0.24 + near * 0.68;
-        });
-    }
-
-    // One branch per remote address, not per role: production shows three roles
-    // (router, DHCP, ARP neighbour) on the single address 172.31.16.1, and three
-    // separate arms to the same place would read as three peers.
-    static get PEER_BRANCH_MOCK() {
-        return [
-            { address: '172.31.16.1', layer: 'nic', role: 'router · dhcp · arp', hops: 0 },
-            { address: '127.0.0.53', layer: 'socket', role: 'stub resolver', hops: 0 },
-            { address: '127.0.0.1:9113', layer: 'userspace', role: 'metrics exporter', hops: 0 },
-            { address: '172.31.0.2', layer: 'ip', role: 'upstream resolver', hops: 1 },
-            { address: '172.31.44.198', layer: 'tcp', role: 'postgres · elastic', hops: 1 },
-            // Documentation range (RFC 5737): the real SSH client address this
-            // was measured from must not ship in a publicly readable bundle.
-            { address: '198.51.100.24', layer: 'netfilter', role: 'ssh session', hops: 12 },
-            { address: '34.160.81.0', layer: 'driver', role: 'outbound tls', hops: 9 }
-        ];
-    }
-
-    // Solved numerically, not chosen by eye. Fourteen leader beams already run
-    // horizontally across this field at the layer-card heights (left rail at
-    // screen x 300, right readouts at W-180), so an arm that leaves the tower
-    // anywhere near horizontal runs along one and vanishes into it — the first
-    // attempt had the driver arm parallel to the NIC card's beam for its whole
-    // length. These values were searched over tilt/depth/run against four
-    // viewports and twelve camera phases; every arm now crosses the beams at
-    // 22 degrees or steeper, keeps 82px from its neighbours, and stays at least
-    // 111px long. Changing one by hand will quietly break that: rerun the
-    // sweep instead. +x at the IP height is reserved for the visitor arm.
-    static get PEER_BRANCH_GEOMETRY() {
-        return {
-            userspace: { side: -1, tilt: 0.55, z: 0.5, run: 1.30 },
-            socket: { side: 1, tilt: -1.00, z: 1.3, run: 1.05 },
-            tcp: { side: -1, tilt: -0.55, z: 0.5, run: 1.30 },
-            ip: { side: -1, tilt: -0.85, z: 2.1, run: 1.80 },
-            netfilter: { side: 1, tilt: -0.85, z: 0.5, run: 1.55 },
-            driver: { side: -1, tilt: -1.00, z: 0.5, run: 1.80 },
-            nic: { side: 1, tilt: -1.00, z: 0.5, run: 1.05 }
-        };
-    }
-
-    disposePeerBranchRig() {
-        const rig = this.peerBranchRig;
-        if (!rig) return;
-        (rig.branches || []).forEach((branch) => {
-            this.disposeSceneObject(branch.rod);
-            this.disposeSceneObject(branch.tip);
-            this.disposeSceneObject(branch.root);
-            (branch.beads || []).forEach((b) => this.disposeSceneObject(b));
-            if (branch.tag?.sprite) this.disposeSceneObject(branch.tag.sprite);
-        });
-        this.peerBranchRig = null;
-    }
-
-    buildPeerBranchRig(peers) {
-        if (!this.scene) return;
-        this.disposePeerBranchRig();
-
-        const list = Array.isArray(peers) && peers.length
-            ? peers
-            : NetworkStackVisualization.PEER_BRANCH_MOCK;
-        const geometry = NetworkStackVisualization.PEER_BRANCH_GEOMETRY;
-        const peerRed = 0xb4544b;
-        const peerRedDim = 0x8c443d;
-        const branches = [];
-        const perLayer = {};
-
-        list.forEach((peer, idx) => {
-            const layer = this.layers.find((l) => l.id === peer.layer);
-            if (!layer) return;
-            const g = geometry[peer.layer] || { side: idx % 2 ? 1 : -1, tilt: -0.7, z: 0.9, run: 1.3 };
-
-            // Second and later peers sharing a layer are nudged out in depth and
-            // reach so they do not land on each other. The swept clearances only
-            // cover one arm per layer, which is what production actually shows.
-            const seat = perLayer[peer.layer] = (perLayer[peer.layer] || 0) + 1;
-            const stagger = seat - 1;
-            const rootX = g.side * ((layer.plateRadius || 0.9) + 0.05);
-            const hops = Math.max(0, Number(peer.hops) || 0);
-            const root = new THREE.Vector3(rootX, layer.y, 0);
-            const tip = new THREE.Vector3(
-                rootX + g.side * (g.run + stagger * 0.5),
-                layer.y + g.tilt,
-                g.z + stagger * 0.75
-            );
-
-            const rod = this.createRodBetween(root, tip, 0.015, peerRed, 0.62);
-            const rootDot = new THREE.Mesh(
-                new THREE.SphereGeometry(0.045, 10, 10),
-                new THREE.MeshBasicMaterial({ color: peerRed, transparent: true, opacity: 0.8 })
-            );
-            rootDot.position.copy(root);
-            this.scene.add(rootDot);
-
-            const tipDot = new THREE.Mesh(
-                new THREE.SphereGeometry(hops === 0 ? 0.08 : 0.064, 12, 12),
-                new THREE.MeshBasicMaterial({ color: peerRed, transparent: true, opacity: 0.9 })
-            );
-            tipDot.position.copy(tip);
-            this.scene.add(tipDot);
-
-            // A bead per intervening hop, so a one-hop peer visibly carries the
-            // router between it and the stack and a zero-hop peer does not.
-            const beads = [];
-            const beadCount = Math.min(hops, 3);
-            for (let b = 0; b < beadCount; b++) {
-                const bead = new THREE.Mesh(
-                    new THREE.SphereGeometry(0.03, 8, 8),
-                    new THREE.MeshBasicMaterial({ color: peerRedDim, transparent: true, opacity: 0.7 })
-                );
-                bead.position.copy(root.clone().lerp(tip, (b + 1) / (beadCount + 1)));
-                this.scene.add(bead);
-                beads.push(bead);
-            }
-
-            const hopText = hops === 0 ? 'on this link' : `${hops} hop${hops === 1 ? '' : 's'}`;
-            const tag = this.createSignalTagSprite(`${peer.address}\n${peer.role} · ${hopText}`);
-            if (tag?.sprite) {
-                tag.sprite.position.copy(tip.clone().add(new THREE.Vector3(g.side * 0.5, 0.17, 0.05)));
-                tag.sprite.scale.set(1.5, 0.34, 1);
-            }
-
-            branches.push({ rod, root: rootDot, tip: tipDot, beads, tag, peer, phase: Math.random() * 6.2 });
-        });
-
-        this.peerBranchRig = { branches, phase: 0 };
-    }
-
-    updatePeerBranchRig(dt) {
-        const rig = this.peerBranchRig;
-        if (!rig) return;
-        rig.phase += dt;
-        (rig.branches || []).forEach((branch) => {
-            const pulse = 0.5 + 0.5 * Math.sin(rig.phase * 1.7 + branch.phase);
-            if (branch.rod?.material) branch.rod.material.opacity = 0.44 + pulse * 0.3;
-            if (branch.tip?.material) branch.tip.material.opacity = 0.7 + pulse * 0.26;
-            branch.beads.forEach((bead, i) => {
-                if (!bead.material) return;
-                bead.material.opacity = 0.45 + 0.4 * (0.5 + 0.5 * Math.sin(rig.phase * 2.4 + i));
-            });
-        });
     }
 
     createFlowParticles() {
@@ -1794,9 +1340,8 @@ class NetworkStackVisualization {
         this.overlayNodes.push(layersPanel);
         this.layersPanelNode = layersPanel;
 
-        // Section caption sitting above the first row. Left edge matches the
-        // galaxy panel at the bottom of the same column; the 96px the mode rail
-        // used to occupy is what both the caption and the rows gave back.
+        // Section caption sitting above the first row, on the rows' left edge;
+        // the 96px the mode rail used to occupy is what both gave back.
         const stackCaption = document.createElement('div');
         stackCaption.style.cssText = `
             position: absolute;
@@ -1831,6 +1376,7 @@ class NetworkStackVisualization {
         this.modeStatValue = streamValue;
 
         layersPanel.appendChild(stackCaption);
+        this.stackCaptionNode = stackCaption;
 
         this.layerRows = {};
         this.layerConnectors = {};
@@ -2058,88 +1604,11 @@ class NetworkStackVisualization {
         this.overlayNodes.push(err);
         this.telemetryErrorNode = err;
 
-        const galaxyPanel = document.createElement('div');
-        galaxyPanel.style.cssText = `
-            position: absolute;
-            left: 24px;
-            bottom: 18px;
-            z-index: 1001;
-            width: 360px;
-            max-width: 30vw;
-            background: rgba(10, 15, 24, 0.84);
-            border: 1px solid rgba(129, 145, 168, 0.32);
-            border-radius: 6px;
-            padding: 10px 12px;
-            color: #c7d0da;
-            font-family: 'Share Tech Mono', monospace;
-            font-size: 10px;
-            line-height: 1.45;
-            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
-            overflow: hidden;
-        `;
-        this.container.appendChild(galaxyPanel);
-        this.overlayNodes.push(galaxyPanel);
-        this.galaxyPanelNode = galaxyPanel;
-        const galaxyTitle = document.createElement('div');
-        galaxyTitle.style.cssText = `
-            font-size: 10px;
-            color: #7f8fa2;
-            letter-spacing: 0.6px;
-            margin-bottom: 6px;
-        `;
-        galaxyTitle.textContent = 'NETWORK GALAXIES (METABOLISM VIEW)';
-        galaxyPanel.appendChild(galaxyTitle);
-
-        const galaxyButtonRow = document.createElement('div');
-        galaxyButtonRow.style.cssText = `
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-bottom: 7px;
-        `;
-        galaxyPanel.appendChild(galaxyButtonRow);
-
-        const galaxyDefs = [
-            { id: 'physical', label: 'Physical' },
-            { id: 'packet', label: 'Packet' },
-            { id: 'state', label: 'State' },
-            { id: 'security', label: 'Security' },
-            { id: 'observability', label: 'Observability' }
-        ];
-        galaxyDefs.forEach((def) => {
-            const chip = document.createElement('button');
-            chip.style.cssText = `
-                border-radius: 4px;
-                border: 1px solid rgba(115, 128, 145, 0.32);
-                background: rgba(16, 22, 32, 0.68);
-                color: #bac4cf;
-                font-family: 'Share Tech Mono', monospace;
-                font-size: 10px;
-                padding: 3px 8px;
-                cursor: pointer;
-                transition: all 0.2s ease;
-            `;
-            chip.textContent = `${def.label}: --`;
-            chip.onclick = () => this.selectGalaxy(def.id);
-            galaxyButtonRow.appendChild(chip);
-            this.galaxyNodes[def.id] = chip;
-        });
-
-        const galaxyExplain = document.createElement('div');
-        galaxyExplain.style.cssText = `
-            color: #aeb8c3;
-            font-size: 10px;
-            line-height: 1.45;
-            min-height: 34px;
-            border-top: 1px solid rgba(115, 128, 145, 0.24);
-            padding-top: 6px;
-        `;
-        galaxyExplain.textContent = 'Select a galaxy to inspect subsystem health.';
-        galaxyPanel.appendChild(galaxyExplain);
-        this.galaxyExplainNode = galaxyExplain;
-
-        const lifecyclePanel = document.createElement('div');
-        lifecyclePanel.style.cssText = `
+        // Bottom right: the map of a layer drilled into (IP, TCP, netfilter,
+        // socket), kept until its ✕. Hidden otherwise, so the lower layers
+        // of the scene stay in view.
+        const layerMapPanel = document.createElement('div');
+        layerMapPanel.style.cssText = `
             position: absolute;
             right: 20px;
             bottom: 18px;
@@ -2162,20 +1631,9 @@ class NetworkStackVisualization {
             pointer-events: auto;
             overflow: auto;
         `;
-        this.container.appendChild(lifecyclePanel);
-        this.overlayNodes.push(lifecyclePanel);
-        this.lifecyclePanelNode = lifecyclePanel;
-        lifecyclePanel.addEventListener('click', (event) => {
-            const nav = event.target && event.target.closest
-                ? event.target.closest('[data-ns-nav]')
-                : null;
-            if (!nav) return;
-            const href = nav.getAttribute('data-ns-nav');
-            if (!href) return;
-            event.preventDefault();
-            event.stopPropagation();
-            window.location.assign(href);
-        });
+        this.container.appendChild(layerMapPanel);
+        this.overlayNodes.push(layerMapPanel);
+        this.layerMapPanelNode = layerMapPanel;
 
         const layerTip = document.createElement('div');
         layerTip.style.cssText = `
@@ -2254,39 +1712,9 @@ class NetworkStackVisualization {
             if (e.target === bbrScrim) this.closeBbrOverlay();
         });
 
-        // Entry pill for the BBR model, sitting under the flow header.
-        const bbrPill = document.createElement('div');
-        bbrPill.style.cssText = `
-            position: absolute;
-            left: 50%;
-            top: 138px;
-            transform: translateX(-50%);
-            z-index: 1002;
-            cursor: pointer;
-            pointer-events: auto;
-            font-family: 'Share Tech Mono', monospace;
-            font-size: 10px;
-            letter-spacing: 1px;
-            color: #a9d4e8;
-            background: rgba(103,190,224,0.12);
-            border: 1px solid rgba(103,190,224,0.45);
-            border-radius: 14px;
-            padding: 4px 14px;
-            white-space: nowrap;
-            transition: background 160ms ease;
-        `;
-        bbrPill.textContent = '▸ TCP BBR · PATH MODEL';
-        bbrPill.title = 'Open the BBR bottleneck-bandwidth + min-RTT model';
-        bbrPill.addEventListener('mouseenter', () => { bbrPill.style.background = 'rgba(103,190,224,0.22)'; });
-        bbrPill.addEventListener('mouseleave', () => { bbrPill.style.background = 'rgba(103,190,224,0.12)'; });
-        bbrPill.addEventListener('click', () => this.openBbrOverlay());
-        this.container.appendChild(bbrPill);
-        this.overlayNodes.push(bbrPill);
-        this.bbrPillNode = bbrPill;
-
         this.buildDistanceStrip();
         this.updateBottomPanelsLayout();
-        this.updatePacketLifecycleUI();
+        this.syncLayerMapPanel();
         this.applyViewDensityMode();
     }
 
@@ -2294,6 +1722,9 @@ class NetworkStackVisualization {
     // much, which is the whole of the layout cost: the page had no free area
     // left, so the ruler takes the floor and everything above it moves up.
     static get DISTANCE_STRIP_HEIGHT() { return 104; }
+
+    // The camera sways around the origin: x by ±x, z by ±dz about z, at height y.
+    static get CAMERA_DRIFT() { return { x: 0.9, y: 1.2, z: 13.2, dz: 0.35 }; }
 
     // Mock neighbourhood, shaped exactly like /api/peer-distance so switching
     // to live data is a single call. The numbers are the ones measured on
@@ -2487,37 +1918,25 @@ class NetworkStackVisualization {
         this.drawDistanceStrip();
         const visible = this.distanceStripNode && this.distanceStripNode.style.display !== 'none';
         const floor = visible ? (this.distanceStripHeight || NetworkStackVisualization.DISTANCE_STRIP_HEIGHT) + 10 : 18;
-        [this.galaxyPanelNode, this.lifecyclePanelNode, this.telemetryErrorNode].forEach((node) => {
+        [this.layerMapPanelNode, this.telemetryErrorNode].forEach((node) => {
             if (node) node.style.bottom = `${floor}px`;
         });
-        if (this.galaxyPanelNode) {
+        if (this.layerMapPanelNode) {
             if (w <= 1180) {
-                this.galaxyPanelNode.style.width = '300px';
-                this.galaxyPanelNode.style.maxWidth = '34vw';
+                this.layerMapPanelNode.style.minWidth = '420px';
+                this.layerMapPanelNode.style.width = 'calc(100vw - 360px)';
+                this.layerMapPanelNode.style.maxWidth = 'calc(100vw - 340px)';
+                this.layerMapPanelNode.style.maxHeight = '30vh';
             } else if (w <= 1440) {
-                this.galaxyPanelNode.style.width = '330px';
-                this.galaxyPanelNode.style.maxWidth = '31vw';
+                this.layerMapPanelNode.style.minWidth = '520px';
+                this.layerMapPanelNode.style.width = 'calc(100vw - 430px)';
+                this.layerMapPanelNode.style.maxWidth = 'calc(100vw - 410px)';
+                this.layerMapPanelNode.style.maxHeight = '31vh';
             } else {
-                this.galaxyPanelNode.style.width = '360px';
-                this.galaxyPanelNode.style.maxWidth = '30vw';
-            }
-        }
-        if (this.lifecyclePanelNode) {
-            if (w <= 1180) {
-                this.lifecyclePanelNode.style.minWidth = '420px';
-                this.lifecyclePanelNode.style.width = 'calc(100vw - 360px)';
-                this.lifecyclePanelNode.style.maxWidth = 'calc(100vw - 340px)';
-                this.lifecyclePanelNode.style.maxHeight = '30vh';
-            } else if (w <= 1440) {
-                this.lifecyclePanelNode.style.minWidth = '520px';
-                this.lifecyclePanelNode.style.width = 'calc(100vw - 430px)';
-                this.lifecyclePanelNode.style.maxWidth = 'calc(100vw - 410px)';
-                this.lifecyclePanelNode.style.maxHeight = '31vh';
-            } else {
-                this.lifecyclePanelNode.style.minWidth = '620px';
-                this.lifecyclePanelNode.style.width = '760px';
-                this.lifecyclePanelNode.style.maxWidth = 'calc(100vw - 430px)';
-                this.lifecyclePanelNode.style.maxHeight = '32vh';
+                this.layerMapPanelNode.style.minWidth = '620px';
+                this.layerMapPanelNode.style.width = '760px';
+                this.layerMapPanelNode.style.maxWidth = 'calc(100vw - 430px)';
+                this.layerMapPanelNode.style.maxHeight = '32vh';
             }
         }
     }
@@ -2534,314 +1953,41 @@ class NetworkStackVisualization {
         if (this.chipLayerNode) {
             this.chipLayerNode.style.display = minimal ? 'none' : 'block';
         }
-        if (this.galaxyPanelNode) {
-            this.galaxyPanelNode.style.display = minimal ? 'none' : 'block';
-        }
-        if (this.lifecyclePanelNode) {
-            this.lifecyclePanelNode.style.display = minimal ? 'none' : 'block';
-        }
+        this.syncLayerMapPanel();
         if (this.layerTooltipNode) {
             this.layerTooltipNode.style.display = 'none';
         }
         this.applyReadModeVisibility();
     }
 
-    // The VIEW card that drove the four toggles is gone, so density, puzzle
-    // depth, noise and read mode now stay on their defaults: detailed,
-    // overview, dense, forensics. These two still run on init and on resize.
+    // The VIEW card that drove the four toggles is gone, so density, noise
+    // and read mode now stay on their defaults: detailed, dense, forensics.
+    // These two still run on init and on resize.
     applyReadModeVisibility() {
         if (this.viewDensityMode === 'minimal') return;
         const mode = this.readMode;
         const showLayers = mode !== 'scene';
         const showChips = mode !== 'scene';
-        const showGalaxy = mode !== 'scene';
-        const showLifecycle = mode === 'forensics';
 
         if (this.layersPanelNode) this.layersPanelNode.style.display = showLayers ? 'block' : 'none';
         if (this.chipLayerNode) this.chipLayerNode.style.display = showChips ? 'block' : 'none';
-        if (this.galaxyPanelNode) this.galaxyPanelNode.style.display = showGalaxy ? 'block' : 'none';
-        if (this.lifecyclePanelNode) this.lifecyclePanelNode.style.display = showLifecycle ? 'block' : 'none';
+        this.syncLayerMapPanel();
     }
 
-    selectGalaxy(id) {
-        if (!id || !this.galaxyNodes[id]) return;
-        this.selectedGalaxy = id;
-        this.refreshGalaxySelectionUI();
-    }
-
-    refreshGalaxySelectionUI() {
-        const data = this.galaxyStateData || {};
-        Object.entries(this.galaxyNodes).forEach(([id, node]) => {
-            const item = data[id];
-            if (!item) return;
-            const tone = this.getHealthTone(item.level || 'normal');
-            const selected = this.selectedGalaxy === id;
-            node.style.background = selected ? tone.bg.replace('0.68', '0.9') : tone.bg;
-            node.style.borderColor = selected ? '#d9e4f0' : tone.border;
-            node.style.color = tone.text;
-            node.style.boxShadow = selected ? '0 0 0 1px rgba(170, 188, 206, 0.45)' : 'none';
-            node.textContent = `${item.label}: ${item.value}`;
-        });
-
-        if (this.galaxyExplainNode) {
-            const active = data[this.selectedGalaxy];
-            if (active) {
-                window.setSafeHtml(this.galaxyExplainNode, `
-                    <span style="color:#d4dde7">${active.label}</span>:
-                    <span style="color:#aeb8c3">${active.explain}</span>
-                `);
-            } else {
-                this.galaxyExplainNode.textContent = 'Select a galaxy to inspect subsystem health.';
-            }
-        }
-    }
-
-    getPacketLifecycleIndex() {
-        if (!this.packet || !this.layerMap || !Number.isFinite(this.packet.position.y)) return 0;
-        const yTop = Number(this.layerMap.userspace ?? 3.5) + 0.5;
-        const yBottom = Number(this.layerMap.nic ?? -3.4) - 0.75;
-        const range = Math.max(0.001, yTop - yBottom);
-        const progress = (yTop - this.packet.position.y) / range;
-        const clamped = Math.max(0, Math.min(0.999, progress));
-        return Math.floor(clamped * this.packetLifecycleStages.length);
-    }
-
-    updatePacketLifecycleUI() {
-        if (!this.lifecyclePanelNode) return;
-        // While IP/TCP map or morph is open, keep the right panel frozen — no live rewrites.
-        if (
+    layerMapOpen() {
+        return Boolean(
             this.ipMapPinned || this.tcpMapPinned || this.nfMapPinned || this.sockMapPinned
-            || this.drillLayerId === 'ip' || this.drillLayerId === 'tcp' || this.drillLayerId === 'netfilter'
-            || this.drillLayerId === 'socket'
+            || ['ip', 'tcp', 'netfilter', 'socket'].includes(this.drillLayerId)
             || this.ipMorphTarget || this.tcpMorphTarget || this.nfMorphTarget || this.sockMorphTarget
-        ) {
-            return;
-        }
-        const idx = this.getPacketLifecycleIndex();
-        const stage = this.packetLifecycleStages[Math.max(0, Math.min(this.packetLifecycleStages.length - 1, idx))] || 'NIC RX';
-        const activeCoreNode = this.lifecycleStageToNode[stage] || 'skb';
-        const focusByGalaxy = {
-            physical: new Set(['hardware', 'interrupt', 'napi']),
-            packet: new Set(['skb', 'xdp', 'tc', 'netfilter']),
-            state: new Set(['conntrack', 'routing', 'transport', 'socket']),
-            security: new Set(['netfilter', 'conntrack', 'security', 'crypto']),
-            observability: new Set(['observability', 'ebpf', 'userspace'])
-        };
-        const focused = focusByGalaxy[this.selectedGalaxy] || new Set(['conntrack', 'routing', 'transport']);
-        const activeLinkedSide = new Set(this.coreToSideLinks[activeCoreNode] || []);
-        const sideNodeById = this.puzzleSideNodes.reduce((acc, node) => {
-            acc[node.id] = node;
-            return acc;
-        }, {});
-        const coreNodeById = this.puzzleCoreNodes.reduce((acc, node) => {
-            acc[node.id] = node;
-            return acc;
-        }, {});
-
-        const renderPuzzleNode = (node, active = false, softActive = false, emphasized = false) => {
-            const bg = active
-                ? 'rgba(88, 182, 216, 0.34)'
-                : (softActive ? 'rgba(230, 193, 90, 0.14)' : 'rgba(16, 22, 32, 0.72)');
-            const border = active
-                ? 'rgba(159, 233, 255, 0.88)'
-                : (softActive ? 'rgba(230, 193, 90, 0.5)' : 'rgba(115, 128, 145, 0.34)');
-            const text = active ? '#ecfbff' : (softActive ? '#f2e2b5' : '#bac4cf');
-            const navHref = node.id === 'crypto'
-                ? '/linux-crypto-subsystem'
-                : (node.id === 'security' ? '/linux-security-subsystem' : '');
-            const navAttrs = navHref
-                ? ` data-ns-nav="${navHref}" title="Open ${node.label} subsystem" role="link"`
-                : '';
-            const navStyle = navHref
-                ? 'cursor:pointer; text-decoration:none;'
-                : '';
-            const tagLine = navHref
-                ? `${node.tags} · open →`
-                : node.tags;
-            return `
-                <span${navAttrs} style="
-                    display:inline-block;
-                    margin:2px 3px 3px 0;
-                    padding:4px 8px;
-                    border-radius:6px;
-                    border:${active ? '2px' : '1px'} solid ${border};
-                    background:${bg};
-                    color:${text};
-                    font-size:9px;
-                    line-height:1.25;
-                    white-space:nowrap;
-                    box-shadow:${emphasized ? '0 0 0 1px rgba(230,193,90,0.35), 0 0 14px rgba(126,220,246,0.3)' : 'none'};
-                    ${navStyle}
-                ">
-                    <span style="color:${text};font-size:9px">${node.label}</span>
-                    <span style="display:block;color:#7f8fa2;font-size:8px">${tagLine}</span>
-                </span>
-            `;
-        };
-
-        const rxPath = this.packetLifecycleStages.map((item, i) => (
-            i === idx ? `<span style="color:#f0dca2">${item}</span>` : `<span style="color:#8d99a7">${item}</span>`
-        )).join(' &rarr; ');
-        const txPath = this.txLifecycleStages.map((item) => `<span style="color:#8d99a7">${item}</span>`).join(' &rarr; ');
-        const renderCoreRow = (nodes) => nodes.map((node, i) => {
-            const next = i < nodes.length - 1 ? '<span style="color:#556273">→</span>' : '';
-            const isActive = node.id === activeCoreNode;
-            const soft = focused.has(node.id) && !isActive;
-            return `${renderPuzzleNode(node, isActive, soft, isActive)}${next}`;
-        }).join('');
-        const coreTop = renderCoreRow(this.puzzleCoreNodes.slice(0, 7));
-        const coreBottom = renderCoreRow(this.puzzleCoreNodes.slice(7));
-
-        const renderCluster = (cluster) => {
-            const items = cluster.nodes.map((id) => {
-                const node = sideNodeById[id];
-                if (!node) return '';
-                const linked = activeLinkedSide.has(id);
-                const soft = focused.has(id) || linked;
-                return renderPuzzleNode(node, false, soft, linked);
-            }).join('');
-            return `
-                <div style="margin-bottom:4px;">
-                    <span style="color:#6f7f92;margin-right:6px;">${cluster.label}</span>${items}
-                </div>
-            `;
-        };
-        const clusteredSidePuzzle = this.sideClusters.map((cluster) => renderCluster(cluster)).join('');
-
-        const interactionLinks = (this.coreToSideLinks[activeCoreNode] || [])
-            .map((sideId) => {
-                const side = sideNodeById[sideId];
-                const core = coreNodeById[activeCoreNode];
-                if (!side || !core) return '';
-                return `<span style="color:#aeb8c3">${core.label}</span> <span style="color:#5f6f82">↔</span> <span style="color:#f0dca2">${side.label}</span>`;
-            })
-            .filter(Boolean)
-            .join(' <span style="color:#5f6f82">|</span> ');
-        const selectedLinks = [...focused]
-            .map((id) => sideNodeById[id] || coreNodeById[id])
-            .filter(Boolean)
-            .map((node) => `<span style="color:#8d99a7">${node.label}</span>`)
-            .join(', ');
-
-        const isOverview = this.puzzleDetailMode === 'overview';
-        const summarySide = (this.coreToSideLinks[activeCoreNode] || [])
-            .map((id) => sideNodeById[id]?.label || '')
-            .filter(Boolean)
-            .join(', ');
-
-        if (isOverview) {
-            window.setSafeHtml(this.lifecyclePanelNode, `
-                <div style="font-size:10px;color:#7f8fa2;letter-spacing:0.6px;margin-bottom:5px;">
-                    LINUX NETWORKING PUZZLE ARCHITECTURE
-                </div>
-                <div style="margin-bottom:5px;line-height:1.4;">
-                    ${coreTop}
-                </div>
-                <div style="margin-bottom:6px;line-height:1.4;">
-                    ${coreBottom}
-                </div>
-                <div style="margin-bottom:5px;color:#7f8fa2;">
-                    Active interactions: ${interactionLinks || '<span style="color:#8d99a7">none</span>'}
-                </div>
-                <div style="margin-bottom:4px;color:#7f8fa2;">
-                    Linked subsystems: <span style="color:#aeb8c3">${summarySide || 'none'}</span>
-                </div>
-                <div style="margin-bottom:3px;">RX: ${rxPath}</div>
-                <div style="margin-bottom:3px;">TX: ${txPath}</div>
-                <div style="color:#aeb8c3;font-size:10px;">
-                    Active puzzle: <span style="color:#f0dca2">${stage}</span>
-                </div>
-            `);
-            return;
-        }
-
-        window.setSafeHtml(this.lifecyclePanelNode, `
-            <div style="font-size:10px;color:#7f8fa2;letter-spacing:0.6px;margin-bottom:5px;">
-                LINUX NETWORKING PUZZLE ARCHITECTURE
-            </div>
-            <div style="margin-bottom:5px;line-height:1.4;">
-                ${coreTop}
-            </div>
-            <div style="margin-bottom:6px;line-height:1.4;">
-                ${coreBottom}
-            </div>
-            <div style="margin-bottom:6px;line-height:1.4;">
-                ${clusteredSidePuzzle}
-            </div>
-            <div style="margin-bottom:5px;color:#7f8fa2;">
-                Active interactions: ${interactionLinks || '<span style="color:#8d99a7">none</span>'}
-            </div>
-            <div style="margin-bottom:4px;color:#7f8fa2;">
-                Galaxy focus: ${selectedLinks || '<span style="color:#8d99a7">none</span>'}
-            </div>
-            <div style="margin-bottom:3px;">RX flow: ${rxPath}</div>
-            <div style="margin-bottom:3px;">TX flow: ${txPath}</div>
-            <div style="color:#aeb8c3;font-size:10px;">
-                Current active puzzle: <span style="color:#f0dca2">${stage}</span>
-            </div>
-        `);
+        );
     }
 
-    updateGalaxyPanel(m, flow) {
-        if (!this.galaxyPanelNode) return;
-        const safeNum = (value) => {
-            const n = Number(value);
-            return Number.isFinite(n) ? n : 0;
-        };
-        const nicErr = safeNum(m.nic?.rx_errors) + safeNum(m.nic?.tx_errors);
-        const txq = safeNum(m.driver?.tx_queue);
-        const drops = safeNum(m.netfilter?.drop_per_sec);
-        const dropRatio = safeNum(m.netfilter?.drop_ratio);
-        const rtt = safeNum(m.tcp_udp?.rtt_ms);
-        const retrans = safeNum(m.tcp_udp?.retrans_per_sec ?? m.socket_api?.retransmits_per_sec);
-        const established = safeNum(m.socket_api?.established);
-        const flowType = String(flow?.type || 'TCP').toUpperCase();
-        const flowState = String(flow?.state_name || 'NO_FLOW');
-
-        const health = (warn, crit, value) => (value >= crit ? 'critical' : (value >= warn ? 'warn' : 'normal'));
-
-        const physicalLevel = health(120, 300, txq + nicErr * 8);
-        const packetLevel = (dropRatio > 0.2 || drops > 20) ? 'critical' : ((dropRatio > 0.05 || drops > 7) ? 'warn' : 'normal');
-        const stateLevel = health(8, 25, retrans + rtt / 20);
-        const securityLevel = packetLevel;
-        const observabilityLevel = flow ? 'normal' : 'warn';
-        this.galaxyStateData = {
-            physical: {
-                label: 'Physical',
-                value: `txq ${txq} err ${nicErr}`,
-                level: physicalLevel,
-                explain: `NIC/driver pressure. High txq or NIC errors means hardware queues are saturated or unstable.`
-            },
-            packet: {
-                label: 'Packet',
-                value: `drop ${drops.toFixed(1)}/s`,
-                level: packetLevel,
-                explain: `Packet metabolism quality. Drop rate shows where the flow is being lost before delivery.`
-            },
-            state: {
-                label: 'State',
-                value: `rtt ${rtt.toFixed(1)}ms rt ${retrans.toFixed(1)}/s`,
-                level: stateLevel,
-                explain: `Transport/conntrack dynamics. RTT and retransmits indicate congestion and connection stress.`
-            },
-            security: {
-                label: 'Security',
-                value: `ratio ${(dropRatio * 100).toFixed(1)}%`,
-                level: securityLevel,
-                explain: `Netfilter behavior. Higher drop ratio may be policy enforcement, attack filtering, or misconfiguration.`
-            },
-            observability: {
-                label: 'Observability',
-                value: `${flowType} ${flowState} est ${established}`,
-                level: observabilityLevel,
-                explain: `Current flow visibility. Shows active connection state and whether telemetry sees stable sessions.`
-            }
-        };
-
-        if (!this.galaxyStateData[this.selectedGalaxy]) {
-            this.selectedGalaxy = 'state';
-        }
-        this.refreshGalaxySelectionUI();
+    // Runs every frame: the map renderers fill the panel, this only shows or hides it.
+    syncLayerMapPanel() {
+        if (!this.layerMapPanelNode) return;
+        const show = this.layerMapOpen() && this.viewDensityMode !== 'minimal' && this.readMode === 'forensics';
+        const display = show ? 'block' : 'none';
+        if (this.layerMapPanelNode.style.display !== display) this.layerMapPanelNode.style.display = display;
     }
 
     addExitButton() {
@@ -3119,8 +2265,6 @@ class NetworkStackVisualization {
             this.modeStatValue.textContent = `${procs} · ${est}`;
         }
 
-        this.updateGalaxyPanel(m, flow);
-
         this.layerActivityTarget = {
             userspace: Number(a.userspace ?? this.layerActivityTarget.userspace),
             socket: Number(a.socket ?? this.layerActivityTarget.socket),
@@ -3257,7 +2401,9 @@ class NetworkStackVisualization {
     }
 
     fetchTelemetry() {
-        return window.fetchJson('/api/network-stack-realtime', { cache: 'no-store' }, {
+        const since = this.hairpin?.sinceCursor();
+        const url = since != null ? `/api/network-stack-realtime?net_since=${since}` : '/api/network-stack-realtime';
+        return window.fetchJson(url, { cache: 'no-store' }, {
             timeoutMs: 6000,
             suppressToast: true,
             context: 'network-stack-realtime'
@@ -3273,6 +2419,7 @@ class NetworkStackVisualization {
                 this.applyFlowFollowOverride();
                 this.updatePacketColorByFlow();
                 this.updateTelemetryUI();
+                this.hairpin?.ingest(data.net_events);
                 this.syncPathHopDistance();
                 this.recordBbrSample();
                 // Do not rebuild drill/morph overlays on every poll — user needs time to read.
@@ -4066,7 +3213,7 @@ class NetworkStackVisualization {
                 this.openIpKernelMorph({ kind: 'neigh', index });
             });
         });
-        const back = root.querySelector('.ns-ip-back-puzzle');
+        const back = root.querySelector('.ns-ip-close-map');
         if (back) {
             back.addEventListener('click', () => {
                 this.ipMapPinned = false;
@@ -4074,7 +3221,7 @@ class NetworkStackVisualization {
                 this.ipMapFrozen = null;
                 this._ipMapPanelSig = null;
                 if (this.drillLayerId === 'ip') this.closeLayerDrilldown();
-                else this.updatePacketLifecycleUI();
+                else this.syncLayerMapPanel();
             });
         }
         const morphClose = root.querySelector('.ns-ip-morph-close');
@@ -4093,7 +3240,7 @@ class NetworkStackVisualization {
     }
 
     refreshIpMapViews({ drillOnly = false } = {}) {
-        if (!drillOnly && this.lifecyclePanelNode && (this.ipMapPinned || this.drillLayerId === 'ip')) {
+        if (!drillOnly && this.layerMapPanelNode && (this.ipMapPinned || this.drillLayerId === 'ip')) {
             this.renderIpLayerMapPanel();
         }
         if (this.drillLayerId === 'ip' && this.drillScrim?.style.display === 'block') {
@@ -4159,7 +3306,7 @@ class NetworkStackVisualization {
         this._ghostPending = true;
         // Morph lives only in the center overlay — keep the right panel as the
         // compact IP map (pre-ribbon layout) so it still fits.
-        if (this.lifecyclePanelNode) this.renderIpLayerMapPanel();
+        if (this.layerMapPanelNode) this.renderIpLayerMapPanel();
         if (this.drillLayerId !== 'ip') {
             this.openLayerDrilldown('ip');
             return;
@@ -4243,7 +3390,7 @@ class NetworkStackVisualization {
                     <div style="font-size:10px;color:#7f8fa2;letter-spacing:0.6px;">IP LAYER MAP · L04 · ${fwd}</div>
                     <div style="font-size:9px;color:#556273;margin-top:2px;">/proc/net/route · /proc/net/arp · /proc/net/snmp</div>
                 </div>
-                ${compact ? `<button type="button" class="ns-ip-back-puzzle" style="cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">← PUZZLE</button>` : ''}
+                ${compact ? `<span class="ns-ip-close-map" style="display:inline-block; cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">✕ CLOSE</span>` : ''}
             </div>
             ${tip}
             ${flowDiagram}
@@ -4271,9 +3418,9 @@ class NetworkStackVisualization {
     }
 
     renderIpLayerMapPanel() {
-        if (!this.lifecyclePanelNode) return;
-        window.setSafeHtml(this.lifecyclePanelNode, this.buildIpLayerMapHtml({ compact: true }));
-        this.bindIpMapInteractions(this.lifecyclePanelNode);
+        if (!this.layerMapPanelNode) return;
+        window.setSafeHtml(this.layerMapPanelNode, this.buildIpLayerMapHtml({ compact: true }));
+        this.bindIpMapInteractions(this.layerMapPanelNode);
     }
 
     getTcpSnap() {
@@ -4414,7 +3561,7 @@ class NetworkStackVisualization {
                     <div style="font-size:10px;color:#7f8fa2;letter-spacing:0.6px;">TCP LAYER MAP · L05 · ${esc(cc)}</div>
                     <div style="font-size:9px;color:#556273;margin-top:2px;">ss -tin · tcp_sock · ca_ops</div>
                 </div>
-                ${compact ? `<button type="button" class="ns-tcp-back-puzzle" style="cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">← PUZZLE</button>` : ''}
+                ${compact ? `<span class="ns-tcp-close-map" style="display:inline-block; cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">✕ CLOSE</span>` : ''}
             </div>
             ${compact ? '<div style="font-size:8.5px;color:#556273;margin:0 0 6px;">click a field → TCP→kernel morph (center)</div>' : ''}
             <div style="display:grid; grid-template-columns:${compact ? '1fr' : '1.1fr 0.9fr'}; gap:10px;">
@@ -4433,7 +3580,7 @@ class NetworkStackVisualization {
                     <div>→ <span style="color:#d4dde7">ip_queue_xmit</span> (L04)</div>
                     ${!compact ? `<div style="margin-top:10px;">
                         <button type="button" class="ns-tcp-open-morph" style="cursor:pointer; font:inherit; font-size:10px; letter-spacing:0.7px; color:#a9d4e8; background:rgba(103,190,224,0.12); border:1px solid rgba(103,190,224,0.45); border-radius:14px; padding:5px 12px;">▸ TCP → KERNEL TRANSLATION</button>
-                        <button type="button" class="ns-drill-bbr" style="cursor:pointer; font:inherit; font-size:10px; letter-spacing:0.7px; color:#e6c15a; background:rgba(230,193,90,0.10); border:1px solid rgba(230,193,90,0.4); border-radius:14px; padding:5px 12px; margin-left:6px;">▸ BBR PATH MODEL</button>
+                        <span class="ns-drill-bbr" style="display:inline-block; cursor:pointer; font:inherit; font-size:10px; letter-spacing:0.7px; color:#e6c15a; background:rgba(230,193,90,0.10); border:1px solid rgba(230,193,90,0.4); border-radius:14px; padding:5px 12px; margin-left:6px;">▸ BBR PATH MODEL</span>
                     </div>` : ''}
                 </div>
             </div>`;
@@ -4455,14 +3602,14 @@ class NetworkStackVisualization {
                 this.openTcpKernelMorph({ focus: 'flow' });
             });
         }
-        const back = root.querySelector('.ns-tcp-back-puzzle');
+        const back = root.querySelector('.ns-tcp-close-map');
         if (back) {
             back.addEventListener('click', () => {
                 this.tcpMapPinned = false;
                 this.tcpMorphTarget = null;
                 this.tcpFrozen = null;
                 if (this.drillLayerId === 'tcp') this.closeLayerDrilldown();
-                else this.updatePacketLifecycleUI();
+                else this.syncLayerMapPanel();
             });
         }
         const morphClose = root.querySelector('.ns-tcp-morph-close');
@@ -4487,13 +3634,13 @@ class NetworkStackVisualization {
     }
 
     renderTcpLayerMapPanel() {
-        if (!this.lifecyclePanelNode) return;
-        window.setSafeHtml(this.lifecyclePanelNode, this.buildTcpLayerMapHtml({ compact: true }));
-        this.bindTcpMapInteractions(this.lifecyclePanelNode);
+        if (!this.layerMapPanelNode) return;
+        window.setSafeHtml(this.layerMapPanelNode, this.buildTcpLayerMapHtml({ compact: true }));
+        this.bindTcpMapInteractions(this.layerMapPanelNode);
     }
 
     refreshTcpMapViews({ drillOnly = false } = {}) {
-        if (!drillOnly && this.lifecyclePanelNode && (this.tcpMapPinned || this.drillLayerId === 'tcp')) {
+        if (!drillOnly && this.layerMapPanelNode && (this.tcpMapPinned || this.drillLayerId === 'tcp')) {
             this.renderTcpLayerMapPanel();
         }
         if (this.drillLayerId === 'tcp' && this.drillScrim?.style.display === 'block') {
@@ -4549,7 +3696,7 @@ class NetworkStackVisualization {
         this.nfMorphTarget = null;
         this.sockMapPinned = false;
         this.sockMorphTarget = null;
-        if (this.lifecyclePanelNode) this.renderTcpLayerMapPanel();
+        if (this.layerMapPanelNode) this.renderTcpLayerMapPanel();
         if (this.drillLayerId !== 'tcp') {
             this.openLayerDrilldown('tcp');
             return;
@@ -4699,7 +3846,7 @@ class NetworkStackVisualization {
                     <div style="font-size:10px;color:#7f8fa2;letter-spacing:0.6px;">NETFILTER MAP · L03 · ${esc(engine)}</div>
                     <div style="font-size:9px;color:#556273;margin-top:2px;">hooks · nf_conntrack · verdict</div>
                 </div>
-                ${compact ? `<button type="button" class="ns-nf-back-puzzle" style="cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">← PUZZLE</button>` : ''}
+                ${compact ? `<span class="ns-nf-close-map" style="display:inline-block; cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">✕ CLOSE</span>` : ''}
             </div>
             ${compact ? '<div style="font-size:8.5px;color:#556273;margin:0 0 6px;">click a field → Netfilter→kernel morph (center)</div>' : ''}
             <div style="display:grid; grid-template-columns:${compact ? '1fr' : '1.1fr 0.9fr'}; gap:10px;">
@@ -4737,14 +3884,14 @@ class NetworkStackVisualization {
                 this.openNfKernelMorph({ focus: 'hook' });
             });
         }
-        const back = root.querySelector('.ns-nf-back-puzzle');
+        const back = root.querySelector('.ns-nf-close-map');
         if (back) {
             back.addEventListener('click', () => {
                 this.nfMapPinned = false;
                 this.nfMorphTarget = null;
                 this.nfFrozen = null;
                 if (this.drillLayerId === 'netfilter') this.closeLayerDrilldown();
-                else this.updatePacketLifecycleUI();
+                else this.syncLayerMapPanel();
             });
         }
         const morphClose = root.querySelector('.ns-nf-morph-close');
@@ -4761,13 +3908,13 @@ class NetworkStackVisualization {
     }
 
     renderNfLayerMapPanel() {
-        if (!this.lifecyclePanelNode) return;
-        window.setSafeHtml(this.lifecyclePanelNode, this.buildNfLayerMapHtml({ compact: true }));
-        this.bindNfMapInteractions(this.lifecyclePanelNode);
+        if (!this.layerMapPanelNode) return;
+        window.setSafeHtml(this.layerMapPanelNode, this.buildNfLayerMapHtml({ compact: true }));
+        this.bindNfMapInteractions(this.layerMapPanelNode);
     }
 
     refreshNfMapViews({ drillOnly = false } = {}) {
-        if (!drillOnly && this.lifecyclePanelNode && (this.nfMapPinned || this.drillLayerId === 'netfilter')) {
+        if (!drillOnly && this.layerMapPanelNode && (this.nfMapPinned || this.drillLayerId === 'netfilter')) {
             this.renderNfLayerMapPanel();
         }
         if (this.drillLayerId === 'netfilter' && this.drillScrim?.style.display === 'block') {
@@ -4822,7 +3969,7 @@ class NetworkStackVisualization {
         this.tcpMorphTarget = null;
         this.sockMapPinned = false;
         this.sockMorphTarget = null;
-        if (this.lifecyclePanelNode) this.renderNfLayerMapPanel();
+        if (this.layerMapPanelNode) this.renderNfLayerMapPanel();
         if (this.drillLayerId !== 'netfilter') {
             this.openLayerDrilldown('netfilter');
             return;
@@ -4992,7 +4139,7 @@ class NetworkStackVisualization {
             + '<div style="font-size:9px;color:#556273;margin-top:2px;">files_struct · inode · struct sock</div>'
             + '</div>'
             + (compact
-                ? '<button type="button" class="ns-sock-back-puzzle" style="cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">← PUZZLE</button>'
+                ? '<span class="ns-sock-close-map" style="display:inline-block; cursor:pointer; font:inherit; font-size:9px; letter-spacing:0.6px; color:#a9d4e8; background:rgba(103,190,224,0.1); border:1px solid rgba(103,190,224,0.4); border-radius:12px; padding:4px 10px;">✕ CLOSE</span>'
                 : '')
             + '</div>'
             + (compact ? '<div style="font-size:8.5px;color:#556273;margin:0 0 6px;">click a field → Socket→kernel morph (center)</div>' : '')
@@ -5034,14 +4181,14 @@ class NetworkStackVisualization {
                 this.openSockKernelMorph({ focus: 'fd' });
             });
         }
-        const back = root.querySelector('.ns-sock-back-puzzle');
+        const back = root.querySelector('.ns-sock-close-map');
         if (back) {
             back.addEventListener('click', () => {
                 this.sockMapPinned = false;
                 this.sockMorphTarget = null;
                 this.sockFrozen = null;
                 if (this.drillLayerId === 'socket') this.closeLayerDrilldown();
-                else this.updatePacketLifecycleUI();
+                else this.syncLayerMapPanel();
             });
         }
         const morphClose = root.querySelector('.ns-sock-morph-close');
@@ -5058,13 +4205,13 @@ class NetworkStackVisualization {
     }
 
     renderSockLayerMapPanel() {
-        if (!this.lifecyclePanelNode) return;
-        window.setSafeHtml(this.lifecyclePanelNode, this.buildSockLayerMapHtml({ compact: true }));
-        this.bindSockMapInteractions(this.lifecyclePanelNode);
+        if (!this.layerMapPanelNode) return;
+        window.setSafeHtml(this.layerMapPanelNode, this.buildSockLayerMapHtml({ compact: true }));
+        this.bindSockMapInteractions(this.layerMapPanelNode);
     }
 
     refreshSockMapViews({ drillOnly = false } = {}) {
-        if (!drillOnly && this.lifecyclePanelNode && (this.sockMapPinned || this.drillLayerId === 'socket')) {
+        if (!drillOnly && this.layerMapPanelNode && (this.sockMapPinned || this.drillLayerId === 'socket')) {
             this.renderSockLayerMapPanel();
         }
         if (this.drillLayerId === 'socket' && this.drillScrim?.style.display === 'block') {
@@ -5121,7 +4268,7 @@ class NetworkStackVisualization {
         this.tcpMorphTarget = null;
         this.nfMapPinned = false;
         this.nfMorphTarget = null;
-        if (this.lifecyclePanelNode) this.renderSockLayerMapPanel();
+        if (this.layerMapPanelNode) this.renderSockLayerMapPanel();
         if (this.drillLayerId !== 'socket') {
             this.openLayerDrilldown('socket');
             return;
@@ -5262,7 +4409,7 @@ class NetworkStackVisualization {
         if (this.drillScrim) this.drillScrim.style.display = 'none';
         if (this.drillPanel) this.drillPanel.style.width = 'min(680px, 78vw)';
         // After closing center overlay: keep compact layer map on the right
-        // (pre-ribbon layout). ← PUZZLE restores the puzzle architecture.
+        // (pre-ribbon layout) until its ✕ CLOSE.
         if (wasIp) {
             this.ipMapPinned = true;
             this.tcpMapPinned = false;
@@ -5478,13 +4625,18 @@ class NetworkStackVisualization {
 
     onCanvasClick(event) {
         if (!this.isActive) return;
+        if (this.hairpin?.onClick(event)) return;
         const layerId = this.hoveredLayerId || this.layerIdAtPointer(event);
         if (layerId) this.openLayerDrilldown(layerId);
     }
 
     onMouseMove(event) {
         if (!this.isActive || !this.raycaster || !this.camera || !this.renderer) return;
-        if (this.viewDensityMode === 'minimal') {
+        // Over the ribbon a click follows an sk_buff, not the layer.
+        const over = Boolean(this.hairpin) && this.hairpin.overRibbon(event.clientX, event.clientY);
+        this.renderer.domElement.style.cursor = over ? 'pointer' : '';
+        if (over || this.viewDensityMode === 'minimal') {
+            if (over) this.hoveredLayerId = null;
             if (this.layerTooltipNode) {
                 this.layerTooltipNode.style.display = 'none';
             }
@@ -5535,20 +4687,21 @@ class NetworkStackVisualization {
             this.updateFlowParticles(dt);
         }
         this.updateLayerStrips(dt);
-        this.updatePathHopRig(dt);
-        this.updatePeerBranchRig(dt);
-        this.updatePacketLifecycleUI();
+        this.hairpin?.update(dt);
+        this.syncLayerMapPanel();
 
         // Gentle camera drift for cinematic depth.
+        const drift = NetworkStackVisualization.CAMERA_DRIFT;
         const t = now * 0.00025;
-        this.camera.position.x = Math.sin(t) * 0.9;
-        this.camera.position.z = 13.2 + Math.cos(t) * 0.35;
+        this.camera.position.x = Math.sin(t) * drift.x;
+        this.camera.position.z = drift.z + Math.cos(t) * drift.dz;
         this.camera.lookAt(0, 0, 0);
 
         // Overlay updates must never block the 3D render: a bug in connector
         // projection should at worst drop the leader lines, not blank the scene.
         try {
             this.updateConnectors();
+            this.hairpin?.drawOverlay();
             this.updateRightInstruments();
             this.updateActivityMatrix();
             this.updatePatternMatrix();
@@ -5634,7 +4787,8 @@ class NetworkStackVisualization {
             const conn = this.layerConnectors[layer.id];
             if (!conn) return;
             const startY = conn.frac * H;
-            const v = new THREE.Vector3(-(layer.plateRadius || 0.8) - 0.05, layer.y, 0).project(this.camera);
+            const v = (this.hairpin?.edgePoint(layer.id, -1)
+                || new THREE.Vector3(-(layer.plateRadius || 0.8) - 0.05, layer.y, 0)).project(this.camera);
             const endX = (v.x * 0.5 + 0.5) * W;
             const endY = (-v.y * 0.5 + 0.5) * H;
             const bendX = Math.max(RAIL + 18, endX - 26);
@@ -5659,7 +4813,8 @@ class NetworkStackVisualization {
             this.layers.forEach((layer) => {
                 const conn = this.layerConnectorsRight[layer.id];
                 if (!conn) return;
-                const v = new THREE.Vector3((layer.plateRadius || 0.8) + 0.05, layer.y, 0).project(this.camera);
+                const v = (this.hairpin?.edgePoint(layer.id, 1)
+                    || new THREE.Vector3((layer.plateRadius || 0.8) + 0.05, layer.y, 0)).project(this.camera);
                 const tapX = (v.x * 0.5 + 0.5) * W;
                 const tapY = (-v.y * 0.5 + 0.5) * H;
                 taps.push({ conn, tapX, tapY });
@@ -5798,7 +4953,7 @@ class NetworkStackVisualization {
     deactivate() {
         this.isActive = false;
         this.pathHopPending = null;
-        this.disposePathHopRig();
+        this.pathHopRemote = null;
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
             this.animationId = null;
