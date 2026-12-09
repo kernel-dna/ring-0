@@ -1,0 +1,25 @@
+[Unit]
+Description=kernel-ai network event streams per stack layer (kprobe/tracepoint, BCC)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=NET_EVENTS_OUT=/run/kernel-ai/net_events.json
+Environment=NET_EVENTS_INTERVAL=1.0
+# No RuntimeDirectory=: /etc/tmpfiles.d/kernel-ai.conf owns /run/kernel-ai
+# (0775 root:www-data), and a RuntimeDirectory here would reset it on every start.
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/net_events_collector.py
+Restart=always
+RestartSec=3
+Nice=5
+# BCC holds clang/LLVM in memory: 160 MB RSS on the dev box after compile.
+MemoryMax=256M
+# BPF/kprobe require broad privileges; keep them but drop the rest.
+AmbientCapabilities=CAP_BPF CAP_SYS_ADMIN CAP_PERFMON
+ProtectHome=yes
+NoNewPrivileges=no
+
+[Install]
+WantedBy=multi-user.target

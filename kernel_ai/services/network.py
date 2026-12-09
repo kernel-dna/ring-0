@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -195,6 +196,69 @@ def _tcp_state_name(code):
         "0B": "CLOSING",
     }
     return states.get(str(code).upper(), str(code).upper())
+
+
+NET_EVENTS_PATH = os.environ.get("NET_EVENTS_OUT", "/run/kernel-ai/net_events.json")
+NET_EVENTS_MAX_AGE_S = 6.0
+NET_RECORDS_OVERLAP_MS = 1000
+
+
+def get_net_events(path=None, since_ms=None, max_age_s=NET_EVENTS_MAX_AGE_S):
+    """Per-layer kernel event bins written by deploy/ebpf/net_events_collector.py, or why there are none.
+
+    Without ``since_ms`` no bins are returned: a reader starts at ``cursor`` and
+    replays only what comes after it. Bin times are relative to ``t0``.
+    Records (single sk_buffs followed through the stack) are all returned on
+    the first read, then those finished since the cursor; the windows overlap,
+    so a reader drops ids it already has.
+    """
+    out = {"server_ms": int(time.time() * 1000)}
+    snapshot_path = path or NET_EVENTS_PATH
+    try:
+        age = max(0.0, time.time() - os.path.getmtime(snapshot_path))
+    except OSError:
+        return {**out, "available": False, "reason": "no-collector"}
+    if age > max_age_s:
+        return {**out, "available": False, "reason": "stale", "age_s": round(age, 1)}
+    try:
+        with open(snapshot_path, "r", encoding="utf-8", errors="ignore") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {**out, "available": False, "reason": "unreadable"}
+    if not isinstance(data, dict) or not isinstance(data.get("bins"), dict):
+        return {**out, "available": False, "reason": "malformed"}
+    bin_ms = int(data.get("bin_ms") or 50)
+    t0 = int(data.get("t0") or 0)
+    bins = {}
+    if since_ms is not None:
+        # Bin starts and the cursor come from clocks rebased each interval.
+        floor = since_ms - bin_ms // 2 - t0
+        for name, rows in data["bins"].items():
+            if not isinstance(rows, list):
+                continue
+            keep = [r for r in rows if isinstance(r, list) and len(r) >= 2 and r[0] >= floor]
+            if keep:
+                bins[name] = keep
+    records = [r for r in data.get("records") or [] if isinstance(r, dict) and isinstance(r.get("stops"), list)]
+    if since_ms is not None:
+        records = [r for r in records
+                   if isinstance(r.get("done_ms"), (int, float)) and r["done_ms"] >= since_ms - NET_RECORDS_OVERLAP_MS]
+    return {
+        **out,
+        "available": True,
+        "age_s": round(age, 1),
+        "bin_ms": bin_ms,
+        "window_s": data.get("window_s"),
+        "cursor": data.get("cursor"),
+        "t0": t0,
+        "bins": bins,
+        "rate": data.get("rate") if isinstance(data.get("rate"), dict) else {},
+        "minute": data.get("minute") if isinstance(data.get("minute"), dict) else {},
+        "minute_span_s": data.get("minute_span_s"),
+        "procs": data.get("procs") if isinstance(data.get("procs"), list) else [],
+        "records": records,
+        "probes": data.get("probes") if isinstance(data.get("probes"), dict) else {},
+    }
 
 
 def _get_default_iface():
@@ -906,7 +970,7 @@ def get_ip_entry(kind, ip=None, destination=None, gateway=None, iface=None):
     return {"found": False, "kind": "route", "destination": destination, "gateway": gateway}
 
 
-def get_network_stack_realtime(network_stack_prev=None, prefer_local=None, prefer_remote=None):
+def get_network_stack_realtime(network_stack_prev=None, prefer_local=None, prefer_remote=None, net_since=None):
     network_stack_prev = _NETWORK_STACK_PREV_DEFAULT if network_stack_prev is None else network_stack_prev
     now = time.time()
     iface = _get_default_iface()
@@ -948,7 +1012,6 @@ def get_network_stack_realtime(network_stack_prev=None, prefer_local=None, prefe
             "process": owner.get("process") if isinstance(owner, dict) else None,
         }
 
-    tcpext = _parse_netstat_tcpext()
     ip_stats = _parse_snmp_section("Ip")
     tcp_stats = _parse_snmp_section("Tcp")
     ss_metrics = _get_ss_tcp_metrics(
@@ -957,7 +1020,7 @@ def get_network_stack_realtime(network_stack_prev=None, prefer_local=None, prefe
     )
     conntrack = _get_conntrack_stats()
 
-    retrans_total = tcpext.get("RetransSegs", 0)
+    retrans_total = tcp_stats.get("RetransSegs", 0)
     ip_in_total = ip_stats.get("InReceives", 0)
     ip_out_total = ip_stats.get("OutRequests", 0)
     ip_discards_total = ip_stats.get("InDiscards", 0) + ip_stats.get("OutDiscards", 0)
@@ -1111,6 +1174,7 @@ def get_network_stack_realtime(network_stack_prev=None, prefer_local=None, prefe
             "retrans_segs_total": int(retrans_total),
         },
         "ip_map": get_ip_layer_map(),
+        "net_events": get_net_events(since_ms=net_since),
     }
 
 

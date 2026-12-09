@@ -54,39 +54,6 @@ linux kernel visualization
             color: #d4dbe8;
             font-family: "Share Tech Mono", monospace;
         }
-        /* Visible to people and to Google. Off-screen "SEO" copy is ignored. */
-        .memory-primer {
-            position: fixed;
-            left: 18px;
-            bottom: 18px;
-            z-index: 10020;
-            max-width: 420px;
-            max-height: 38vh;
-            overflow: auto;
-            padding: 12px 14px;
-            background: rgba(2, 6, 10, 0.88);
-            border: 1px solid rgba(180, 200, 210, 0.28);
-            color: #d4dbe8;
-        }
-        .memory-primer h1 {
-            margin: 0 0 8px;
-            font-size: 13px;
-            letter-spacing: 0.6px;
-            font-weight: normal;
-        }
-        .memory-primer h2 {
-            margin: 10px 0 4px;
-            font-size: 11px;
-            letter-spacing: 0.4px;
-            color: #b8c4d0;
-            font-weight: normal;
-        }
-        .memory-primer p {
-            margin: 0 0 8px;
-            font-size: 11px;
-            line-height: 1.45;
-            color: #c5ced8;
-        }
         .page-nav {
             position: fixed;
             left: 18px;
@@ -111,13 +78,17 @@ linux kernel visualization
     </style>
 </head>
 <body>
-    <article class="memory-primer">
-        <h1>Linux Memory Kernel Subsystem</h1>
+    <h1 class="seo-only">Linux Memory Kernel Subsystem</h1>
+    <section class="seo-only">
         <h2>What this page reads</h2>
         <p>
             The kernel publishes a machine-wide account in <code>/proc/meminfo</code>:
-            MemTotal, Cached, AnonPages, Slab, SwapTotal/SwapFree. This room draws
-            those buckets as strips. It is not a profiler and not a second process list.
+            MemTotal, Cached, AnonPages, Slab, SwapTotal/SwapFree. This room lays out
+            physical memory zone by zone from <code>/proc/zoneinfo</code>, with free memory
+            in the block sizes of <code>/proc/buddyinfo</code>; a second view splits MemTotal
+            into the lists the kernel keeps and draws the page traffic between RAM, swap
+            and disk from <code>/proc/vmstat</code>; a third draws each field as a strip.
+            It is not a profiler and not a second process list.
         </p>
         <h2>Page cache, anonymous memory, slab</h2>
         <p>
@@ -136,7 +107,7 @@ linux kernel visualization
             · <a href="/linux-processes-subsystem">Processes</a>
             · <a href="/linux-filesystem-subsystem">Files</a>
         </p>
-    </article>
+    </section>
 
     <nav class="page-nav">
         <a href="/">BACK TO MAIN</a>
@@ -144,7 +115,7 @@ linux kernel visualization
 
     <script src="/static/dist/safe-utils.js?v=c3dc723e31"></script>
     <script src="/static/js/frontend-logger.js?v=6c4a6d21cf"></script>
-    <script src="/static/js/memory-belt.js?v=2a858455d6"></script>
+    <script src="/static/js/memory-belt.js?v=2300b10612"></script>
     <script>
         (function startMemoryPage() {
             if (typeof window.MemorySubsystemVisualization !== 'function') {
@@ -153,12 +124,6 @@ linux kernel visualization
             }
             const viz = new window.MemorySubsystemVisualization();
             viz.init('memory-belt-container');
-            if (viz.exitButton) {
-                viz.exitButton.textContent = 'BACK TO MAIN';
-                viz.exitButton.onclick = function () {
-                    window.location.href = '/';
-                };
-            }
             viz.activate();
         })();
     </script>

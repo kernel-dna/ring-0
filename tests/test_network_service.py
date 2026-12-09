@@ -41,3 +41,67 @@ def test_flow_row_reads_session_life_counters():
     assert row["rtt_ms"] == 3.512
     assert row["cc"] == "cubic"
     assert row["owner"] == "nginx"
+
+
+def test_net_events_reports_why_the_collector_is_missing(tmp_path):
+    out = svc.get_net_events(path=str(tmp_path / "none.json"))
+    assert out["available"] is False and out["reason"] == "no-collector"
+    assert isinstance(out["server_ms"], int)
+
+
+def test_net_events_returns_only_bins_after_the_cursor(tmp_path):
+    import json
+    import os
+    import time
+
+    snap = tmp_path / "net_events.json"
+    snap.write_text(json.dumps({
+        "bin_ms": 50, "window_s": 1.0, "cursor": 10_500, "t0": 10_000,
+        "bins": {"nic.rx": [[0, 3, [0, 0, 0, 2, 1]], [400, 1, [0, 0, 0, 1]]], "user:nginx": [[450, 2]]},
+        "rate": {"nic.rx": 0.4}, "minute": {"nic.rx": 4}, "procs": [{"name": "nginx", "minute": 2}],
+        "probes": {"attached": ["net:netif_receive_skb"], "failed": []},
+    }))
+    first = svc.get_net_events(path=str(snap))
+    assert first["available"] is True and first["cursor"] == 10_500
+    assert first["bins"] == {}
+    assert first["rate"] == {"nic.rx": 0.4}
+
+    # A cursor a millisecond past bin 400's start still gets bin 400: the
+    # collector rebases its clock between intervals.
+    later = svc.get_net_events(path=str(snap), since_ms=10_401)
+    assert later["bins"] == {"nic.rx": [[400, 1, [0, 0, 0, 1]]], "user:nginx": [[450, 2]]}
+    assert later["procs"][0]["name"] == "nginx"
+
+    old = time.time() - 60
+    os.utime(snap, (old, old))
+    stale = svc.get_net_events(path=str(snap), since_ms=0)
+    assert stale["available"] is False and stale["reason"] == "stale"
+
+
+def test_net_events_pass_records_finished_since_the_cursor(tmp_path):
+    import json
+
+    stops = [{"at": "netif_rx", "t_us": 0}, {"at": "copy", "t_us": 80}]
+    snap = tmp_path / "net_events.json"
+    snap.write_text(json.dumps({
+        "bin_ms": 50, "cursor": 20_000, "t0": 10_000, "bins": {},
+        "records": [
+            {"id": "1", "done_ms": 17_000, "stops": stops},
+            {"id": "2", "done_ms": 19_500, "stops": stops},
+            {"id": "3", "done_ms": 20_000, "stops": "broken"},
+        ],
+    }))
+    assert [r["id"] for r in svc.get_net_events(path=str(snap))["records"]] == ["1", "2"]
+    assert [r["id"] for r in svc.get_net_events(path=str(snap), since_ms=20_000)["records"]] == ["2"]
+
+
+def test_retransmits_come_from_the_tcp_mib(monkeypatch):
+    sections = {"Tcp": {"RetransSegs": 427031, "InSegs": 10, "OutSegs": 20}, "Ip": {}}
+    monkeypatch.setattr(svc, "_parse_snmp_section", lambda name: sections.get(name, {}))
+    monkeypatch.setattr(svc, "get_ip_layer_map", lambda: {})
+    monkeypatch.setattr(svc, "get_net_events", lambda since_ms=None: {})
+    out = svc.get_network_stack_realtime(network_stack_prev={
+        "timestamp": None, "tcpext_retrans": None, "ip_in": None, "ip_out": None,
+        "ip_discards": None, "iface_rx": None, "iface_tx": None, "iface_drops": None,
+    })
+    assert out["tcp_counters"]["retrans_segs_total"] == 427031
