@@ -565,6 +565,8 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
             .on('mouseenter', (event) => {
                 setFocus(idx);
                 focusNamespaceTrace(ns, nsName);
+                const tagIndex = (i - numSlots / 4 + numSlots) % numSlots;
+                d3.select(svg.selectAll('.tag-icon').nodes()[tagIndex]).classed('is-ns-hover', true);
                 d3.selectAll('.ns-tooltip').remove();
                 const tip = d3.select('body')
                     .append('div')
@@ -596,6 +598,7 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
             })
             .on('mouseleave', () => {
                 restoreFocus();
+                d3.selectAll('.tag-icon').classed('is-ns-hover', false);
                 d3.selectAll('.ns-tooltip').remove();
             })
             .on('click', (event) => {
