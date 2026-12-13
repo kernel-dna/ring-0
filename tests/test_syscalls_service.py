@@ -213,6 +213,27 @@ def test_without_a_collector_the_sample_says_it_only_saw_itself(monkeypatch):
     assert sample["blocked_total"] == 2
 
 
+def test_parked_threads_are_counted_per_process_and_call_without_their_arguments(tmp_path):
+    snap = tmp_path / "tasks.json"
+    snap.write_text(json.dumps({"ts": time.time(), "count": 5, "tasks": {
+        "101": {"pid": 100, "nr": 202, "name": "futex", "word": "0x7f00", "op": 128, "val": 0},
+        "102": {"pid": 100, "nr": 202, "name": "futex", "word": "0x7f08", "op": 128, "val": 0},
+        "103": {"pid": 100, "nr": 232, "name": "epoll_wait", "fd": 4, "fd_target": "anon_inode:[eventpoll]"},
+        "200": {"pid": 200, "nr": 0, "name": "read", "fd": 0, "fd_target": "/dev/pts/0"},
+        "300": {"pid": "garbage", "name": "read"},
+    }}), encoding="utf-8")
+    parked = svc.read_parked_by_process(path=str(snap))
+    assert parked == {"100": {"futex": 2, "epoll_wait": 1}, "200": {"read": 1}}
+    assert "0x7f" not in json.dumps(parked) and "/dev" not in json.dumps(parked)
+
+
+def test_parked_threads_are_unknown_without_a_fresh_index(tmp_path):
+    assert svc.read_parked_by_process(path=str(tmp_path / "nope.json")) == {}
+    snap = tmp_path / "tasks.json"
+    snap.write_text(json.dumps({"ts": time.time() - 60, "tasks": {"1": {"pid": 1, "name": "futex"}}}), encoding="utf-8")
+    assert svc.read_parked_by_process(path=str(snap)) == {}
+
+
 def test_get_softirq_nucleotides_handles_read_error(monkeypatch):
     def _boom(*_args, **_kwargs):
         raise OSError("nope")

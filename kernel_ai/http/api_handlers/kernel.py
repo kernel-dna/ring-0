@@ -44,6 +44,8 @@ def _syscalls_realtime_payload():
                 "blocked_total": sample.get("blocked_total"),
                 "age": sample.get("age"),
             },
+            # Threads per process per call, for the strands on the process ring.
+            "parked": _telemetry.get_parked_by_process(),
             # interval=None returns the percentage since this worker's previous
             # sample. interval=1 used to sleep a Gunicorn thread for every poll.
             "cpu_usage": psutil.cpu_percent(interval=None),

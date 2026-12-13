@@ -1,0 +1,22 @@
+[Unit]
+Description=kernel-ai memory allocator event collector (tracepoints, BCC)
+Documentation=https://ring-0.sh
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=MEM_EVENTS_OUT=/run/kernel-ai/mem_events.json
+Environment=MEM_EVENTS_INTERVAL=1.0
+# No RuntimeDirectory=: /etc/tmpfiles.d/kernel-ai.conf owns /run/kernel-ai.
+ExecStart=/usr/bin/python3 /opt/ring0/kernel-ai/deploy/ebpf/mem_events_collector.py
+Restart=always
+RestartSec=3
+Nice=5
+MemoryMax=256M
+AmbientCapabilities=CAP_BPF CAP_SYS_ADMIN CAP_PERFMON
+ProtectHome=yes
+NoNewPrivileges=no
+
+[Install]
+WantedBy=multi-user.target

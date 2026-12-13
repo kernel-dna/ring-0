@@ -50,21 +50,24 @@
             const isDim = hasFocus && !isActive;
             const isAction = key === 'memory_management' || key === 'process_scheduler';
 
+            // The panel behind groups the bars, so a bar draws its own outline
+            // only when lit; the ones that open a card carry an amber outline.
             row.select('.subsystem-indicator-bg')
-                .attr('fill', isActive ? 'rgba(210, 220, 230, 0.28)' : 'rgba(200, 200, 200, 0.2)')
-                .attr('stroke', isAction ? '#e2a33e' : (isActive ? '#c7d8e8' : '#aaa'))
+                .attr('fill', isActive ? '#46474c' : '#333')
+                .attr('stroke', isActive ? '#d9d9c7' : '#555')
                 .attr('opacity', isDim ? 0.45 : 1);
 
             row.select('.subsystem-indicator-fill')
-                .attr('opacity', isActive ? 0.92 : (isDim ? 0.3 : 0.7))
-                .attr('fill', isActive ? '#9fb3c8' : '#888');
+                .attr('opacity', isDim ? 0.5 : 1)
+                .attr('fill', isActive ? 'rgba(217, 217, 199, 0.26)' : 'rgba(217, 217, 199, 0.14)');
 
             row.selectAll('.subsystem-indicator-label')
-                .attr('fill', isAction ? '#a6650b' : (isActive ? '#101316' : '#222'))
+                .style('fill', isAction ? '#e2a33e' : '#c8ccd4')
                 .attr('opacity', isDim ? 0.52 : 1);
 
             row.selectAll('.subsystem-indicator-detail')
-                .attr('opacity', isDim ? 0.4 : 0.72);
+                .style('fill', '#c8ccd4')
+                .attr('opacity', isDim ? 0.35 : 0.62);
 
             row.select('.subsystem-indicator-focus')
                 .attr('opacity', isActive ? 0.95 : 0);
@@ -128,39 +131,37 @@
             const shown = readings(subsystem);
             const x = 30;
             const y = top + i * 25;
-            const barWidth = 200;
+            // As wide as the list above, inside the same panel.
+            const barWidth = typeof leftColumnRight === 'function' ? leftColumnRight() - x : 200;
             const barHeight = 15;
+            const corner = 6;
+            // The same bar as the list's above it, square at the head.
+            const bar = (bx, by, bw, bh, r) => (typeof menuBarPath === 'function'
+                ? menuBarPath(bx, by, bw, bh, r)
+                : `M${bx},${by}h${bw}v${bh}h${-bw}Z`);
 
             const rowGroup = svg.append('g')
                 .attr('class', 'subsystem-indicator subsystem-indicator-row')
                 .attr('data-subsystem-key', name);
 
-            rowGroup.append('rect')
-                .attr('x', x)
-                .attr('y', y)
-                .attr('width', barWidth)
-                .attr('height', barHeight)
-                .attr('fill', 'rgba(200, 200, 200, 0.2)')
-                .attr('stroke', '#aaa')
-                .attr('stroke-width', 0.5)
+            rowGroup.append('path')
+                .attr('d', bar(x, y, barWidth, barHeight, corner))
+                .attr('fill', '#333')
+                .attr('stroke', '#555')
+                .attr('stroke-width', 0.95)
                 .attr('class', 'subsystem-indicator subsystem-indicator-bg');
 
             rowGroup.append('rect')
                 .attr('x', x)
-                .attr('y', y)
-                .attr('width', (usage / 100) * barWidth)
-                .attr('height', barHeight)
-                .attr('fill', '#888')
-                .attr('opacity', 0.7)
+                .attr('y', y + 2)
+                .attr('width', (usage / 100) * (barWidth - corner))
+                .attr('height', barHeight - 4)
                 .attr('class', 'subsystem-indicator subsystem-indicator-fill');
 
-            rowGroup.append('rect')
-                .attr('x', x - 1.5)
-                .attr('y', y - 1.5)
-                .attr('width', barWidth + 3)
-                .attr('height', barHeight + 3)
+            rowGroup.append('path')
+                .attr('d', bar(x - 1.5, y - 1.5, barWidth + 3, barHeight + 3, corner + 1.5))
                 .attr('fill', 'none')
-                .attr('stroke', 'rgba(173, 196, 216, 0.95)')
+                .attr('stroke', '#d9d9c7')
                 .attr('stroke-width', 0.9)
                 .attr('opacity', 0)
                 .attr('class', 'subsystem-indicator subsystem-indicator-focus');
@@ -180,9 +181,7 @@
                 .attr('y', y + 11)
                 .text(shown.detail)
                 .attr('class', 'feature-text subsystem-indicator subsystem-indicator-detail')
-                .attr('font-size', '8px')
-                .attr('opacity', 0.72)
-                .attr('fill', '#222');
+                .attr('font-size', '8px');
 
             rowGroup.append('text')
                 .attr('x', x + barWidth - 5)
@@ -198,9 +197,8 @@
             // for it. The bars are click-through by default (the map lives
             // underneath), so this one rect has to ask for its events back.
             if (name === 'memory_management' && window.SlubCard) {
-                const outline = rowGroup.append('rect')
-                    .attr('x', x - 1.5).attr('y', y - 1.5)
-                    .attr('width', barWidth + 3).attr('height', barHeight + 3)
+                const outline = rowGroup.append('path')
+                    .attr('d', bar(x - 1.5, y - 1.5, barWidth + 3, barHeight + 3, corner + 1.5))
                     .attr('fill', 'none')
                     .attr('stroke', '#e2a33e')
                     .attr('stroke-width', 0.9)
@@ -219,9 +217,8 @@
                     });
             }
             if (name === 'process_scheduler' && window.WakeupsCard) {
-                const outline = rowGroup.append('rect')
-                    .attr('x', x - 1.5).attr('y', y - 1.5)
-                    .attr('width', barWidth + 3).attr('height', barHeight + 3)
+                const outline = rowGroup.append('path')
+                    .attr('d', bar(x - 1.5, y - 1.5, barWidth + 3, barHeight + 3, corner + 1.5))
                     .attr('fill', 'none')
                     .attr('stroke', '#e2a33e')
                     .attr('stroke-width', 0.9)
@@ -283,6 +280,7 @@
         }
 
         applyFocusStyles();
+        if (typeof placeLeftColumnPanel === 'function') placeLeftColumnPanel();
     }
 
     window.SubsystemFocus = {

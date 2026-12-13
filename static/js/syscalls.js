@@ -1,4 +1,89 @@
 // Module for working with system calls
+
+// The list is the key to the strands drawn from the processes into ring 0:
+// the same threads, counted by the call they are parked in, grouped under the
+// look a strand takes for what it waits on. It speaks the right menu's
+// language, dark pill and round badge, and hangs as a tree off one spine: all
+// parked threads, then the kind of wait, then the call. Every bar is a share
+// of all parked threads, on one scale.
+const SYSCALL_LEGEND = {
+    left: 30,
+    right: 262,
+    top: 34, // baseline of the head pill's words
+    spineX: 43,
+    indent: 60,
+    chipH: 13,
+    rowStep: 15,
+    // From a kind's label to its first call, and the air above the next kind.
+    keyDrop: 18,
+    kindGap: 5,
+    firstKind: 27,
+    footGap: 14,
+    pad: 12,
+    order: ["thread", "io", "other"],
+    pinned: "rgba(176, 108, 22, 0.95)",
+    dark: "#3c3c3c",
+    bar: "#333",
+    edge: "#555",
+    light: "#d9d9c7",
+    words: "#c8ccd4",
+    quiet: "rgba(200, 204, 212, 0.6)",
+    share: "rgba(217, 217, 199, 0.13)",
+};
+
+// The right menu's bar: square where it meets its badge, the far end rounded
+// with quadratic corners.
+function menuBarPath(x, y, width, height, radius) {
+    const r = Math.max(0, Math.min(radius, height / 2, width));
+    return `M${x},${y}H${x + width - r}Q${x + width},${y} ${x + width},${y + r}V${y + height - r}`
+        + `Q${x + width},${y + height} ${x + width - r},${y + height}H${x}Z`;
+}
+
+// The column keeps clear of the ring: on a narrow desktop the kernel threads'
+// arc, 250px from the centre, comes within reach of a full-width column.
+function leftColumnRight() {
+    const clear = Math.round(window.innerWidth / 2 - 250 - 18 - SYSCALL_LEGEND.pad);
+    return Math.max(214, Math.min(SYSCALL_LEGEND.right, clear));
+}
+
+// One panel in the plates' colour holds the list and the subsystem bars under
+// it, so the column reads as one thing; the list's head pill sits on its top
+// edge as a tab. Both call this after drawing, and it measures what is there.
+function placeLeftColumnPanel() {
+    const svg = d3.select("svg");
+    const legend = svg.select(".syscall-legend").node();
+    if (!legend || (typeof isMobileLayout === "function" && isMobileLayout())) {
+        svg.selectAll(".left-column-panel").remove();
+        return;
+    }
+    const L = SYSCALL_LEGEND;
+    const own = legend.getBBox();
+    let bottom = own.y + own.height;
+    svg.selectAll(".subsystem-indicator-row, text.subsystem-indicator").each(function () {
+        const box = this.getBBox();
+        bottom = Math.max(bottom, box.y + box.height);
+    });
+    const top = L.top - 4;
+    let panel = svg.select("rect.left-column-panel");
+    if (panel.empty()) {
+        // The plates' tint laid over the page, made solid: on a narrow
+        // desktop the outer orbits reach the column and pass behind it.
+        panel = svg.append("rect")
+            .attr("class", "left-column-panel syscall-box")
+            .attr("rx", 5)
+            .attr("fill", "rgb(218, 218, 219)")
+            .attr("stroke", "rgba(58, 61, 68, 0.44)")
+            .attr("stroke-width", 1.1)
+            .style("pointer-events", "none");
+    }
+    // Over the map, under whichever of the list and the bars came first.
+    const first = svg.node().querySelector(":scope > .syscall-legend, :scope > .subsystem-indicator");
+    if (first && first !== panel.node().nextSibling) svg.node().insertBefore(panel.node(), first);
+    panel.attr("x", L.left - L.pad).attr("y", top)
+        .attr("width", leftColumnRight() - L.left + 2 * L.pad)
+        .attr("height", bottom + L.pad - top);
+}
+
 class SyscallsManager {
     constructor() {
         this.currentSyscalls = [];
@@ -14,6 +99,7 @@ class SyscallsManager {
         // "machine" when the root collector answered, "self" when the backend
         // could only read its own processes. The footer says which.
         this.sampleScope = null;
+        this.blockedTotal = null;
     }
 
     // How many rows fit above the subsystem bars and the IRQ panel, which is
@@ -21,10 +107,11 @@ class SyscallsManager {
     // every screen; a tall window can hold the whole sample.
     maxVisibleRows() {
         const irqTop = Math.max(20, window.innerHeight - 230);
-        // Below the frame: a 30px gap, four 25px bars, the load line, some air.
+        // Below the list: a 30px gap, four 25px bars, the load line, some air.
         const barsBlock = 30 + 4 * 25 + 14 + 8;
-        const chrome = 20 + 30 + 14;
-        return Math.max(4, Math.min(16, Math.floor((irqTop - barsBlock - chrome) / 30)));
+        const L = SYSCALL_LEGEND;
+        const chrome = L.top + L.firstKind + L.order.length * (L.keyDrop + L.kindGap) + L.footGap + 8;
+        return Math.max(4, Math.min(16, Math.floor((irqTop - barsBlock - chrome) / L.rowStep)));
     }
 
     getSubsystemKeyForSyscall(syscallName) {
@@ -154,6 +241,8 @@ class SyscallsManager {
             this.hiddenCount = normalized.hidden;
             this.feedState = rowsGiven ? "ok" : "unavailable";
             this.sampleScope = (data.sample && data.sample.scope) || null;
+            const blocked = data.sample ? Number(data.sample.blocked_total) : NaN;
+            this.blockedTotal = Number.isFinite(blocked) ? blocked : null;
             this.sampledAt = this.formatSampleTime(data.timestamp);
             this.renderSyscallsTable();
             if (typeof window.publishKernelTelemetry === "function") {
@@ -181,6 +270,7 @@ class SyscallsManager {
     markFeedUnavailable() {
         this.currentSyscalls = [];
         this.hiddenCount = 0;
+        this.blockedTotal = null;
         this.feedState = "unavailable";
         this.renderSyscallsTable();
     }
@@ -196,166 +286,229 @@ class SyscallsManager {
         
         const svg = d3.select("svg");
 
-        // Clear old elements (including panel groups)
-        svg.selectAll(".syscall-box, .syscall-text, .syscall-panel-group").remove();
-        svg.selectAll(".syscall-frame, .syscall-foot").remove();
+        svg.selectAll(".syscall-legend, .syscall-box, .syscall-text, .syscall-panel-group").remove();
 
         debugLog(`🎨 Rendering ${this.currentSyscalls.length} system calls`);
         const manager = this;
         const rows = this.currentSyscalls;
+        const L = { ...SYSCALL_LEGEND, right: leftColumnRight() };
+        const ink = (alpha) => `rgba(29, 28, 24, ${alpha})`;
 
-        const panelX = 30;
-        const panelWidth = 230;
-        const panelHeight = 22;
-        const rowStep = 30;
-        const firstRowY = 35;
-        const bodyCount = Math.max(1, rows.length);
-
-        // The frame used to be a fixed 250x330 box sized for ten padded rows. It
-        // keeps its old look but follows the number of real rows, so no empty
-        // box is left hanging under a short list.
-        const frameH = 30 + bodyCount * rowStep + 14;
-        svg.append("rect")
-            .attr("x", 20)
-            .attr("y", 20)
-            .attr("width", 250)
-            .attr("height", frameH)
-            .attr("class", "feature-panel syscall-frame syscall-box");
-
-        const rowText = (parent, x, y, value, size, fill, anchor) => parent.append("text")
+        // The whole list carries .syscall-box, so the views that hide the list
+        // and the process names that keep clear of it see it as one block.
+        const root = svg.append("g").attr("class", "syscall-legend syscall-box");
+        const text = (parent, x, y, value, size, alpha, extra) => parent.append("text")
             .attr("x", x)
             .attr("y", y)
-            .attr("class", "syscall-text")
+            .attr("class", `syscall-text${extra && extra.cls ? ` ${extra.cls}` : ""}`)
+            .attr("fill", (extra && extra.fill) || ink(alpha))
             .style("font-family", "Share Tech Mono, monospace")
             .style("font-size", `${size}px`)
-            .style("text-anchor", anchor || "start")
-            .style("letter-spacing", "0.3px")
-            .style("fill", fill)
+            .style("letter-spacing", (extra && extra.spacing) || "0.3px")
+            .style("text-anchor", (extra && extra.anchor) || "start")
             .text(value);
 
-        // Nothing waiting is a normal state, so it gets a panel of its own rather
-        // than padding rows out with numbers nobody measured.
-        if (!rows.length) {
-            const panelGroup = svg.append("g").attr("class", "syscall-panel-group");
-            panelGroup.append("rect")
-                .attr("x", panelX)
-                .attr("y", firstRowY)
-                .attr("width", panelWidth)
-                .attr("height", panelHeight)
-                .attr("rx", 8)
+        // The spine goes in first so the pills and badges sit on it.
+        const spine = root.append("line")
+            .attr("class", "syscall-box")
+            .attr("stroke", ink(0.35))
+            .attr("stroke-width", 0.9);
+        const head = root.append("g").attr("class", "syscall-panel-group syscall-legend-head");
+        const total = this.blockedTotal != null
+            ? this.blockedTotal
+            : rows.reduce((acc, row) => acc + row.count, 0);
+        const share = (count) => (total > 0 ? Math.min(1, count / total) : 0);
+        const headY = L.top - 4;
+        // The head is built as the right menu's items are: the bar runs from
+        // under its badge, with a hairline highlight along the top and a shade
+        // along the bottom.
+        head.append("path")
+            .attr("class", "syscall-box")
+            .attr("d", menuBarPath(L.spineX, headY - 11, L.right - L.spineX, 22, 12.7))
+            .attr("fill", L.bar).attr("stroke", L.edge).attr("stroke-width", 0.95);
+        [[headY - 9.7, "rgba(206, 212, 220, 0.22)"], [headY + 9.8, "rgba(12, 14, 18, 0.35)"]].forEach(([y, stroke]) => {
+            head.append("line")
                 .attr("class", "syscall-box")
-                .style("fill", "#333")
-                .style("stroke", "#555")
-                .style("stroke-width", "1px");
-            rowText(panelGroup, panelX + 8, firstRowY + 15,
-                this.placeholderNote().toUpperCase(), 10, "rgba(200, 204, 212, 0.62)");
+                .attr("x1", L.spineX + 16).attr("x2", L.right - 14)
+                .attr("y1", y).attr("y2", y)
+                .attr("stroke", stroke).attr("stroke-width", 0.6);
+        });
+        // Its badge: ring 0 with a strand docked in it.
+        head.append("circle")
+            .attr("class", "syscall-box")
+            .attr("cx", L.spineX).attr("cy", headY).attr("r", 14)
+            .attr("fill", L.dark).attr("stroke", L.edge).attr("stroke-width", 0.95);
+        head.append("circle")
+            .attr("class", "syscall-box")
+            .attr("cx", L.spineX).attr("cy", headY).attr("r", 10)
+            .attr("fill", L.bar);
+        head.append("circle")
+            .attr("class", "syscall-box")
+            .attr("cx", L.spineX).attr("cy", headY).attr("r", 4.5)
+            .attr("fill", "none").attr("stroke", L.light).attr("stroke-width", 0.9);
+        head.append("path")
+            .attr("class", "syscall-box")
+            .attr("d", `M${L.spineX + 9.5},${headY - 7}Q${L.spineX + 5.5},${headY - 6.5} ${L.spineX + 3.2},${headY - 3.2}`)
+            .attr("fill", "none").attr("stroke", L.light).attr("stroke-width", 0.9);
+        head.append("circle")
+            .attr("class", "syscall-box")
+            .attr("cx", L.spineX + 9.5).attr("cy", headY - 7).attr("r", 1.2)
+            .attr("fill", L.light);
+        const title = text(head, L.spineX + 21, L.top - 0.5, "PARKED IN A CALL", 9.5, 1,
+            { spacing: "1.3px", fill: L.words });
+        if (this.feedState === "ok") {
+            const count = text(head, L.right - 11, L.top - 0.5, `${total} ${total === 1 ? "THREAD" : "THREADS"}`, 9, 1,
+                { spacing: "1px", anchor: "end", fill: L.words });
+            // A narrow column keeps the number and drops the word.
+            const titleEnd = L.spineX + 21 + title.node().getComputedTextLength();
+            if (L.right - 11 - count.node().getComputedTextLength() < titleEnd + 8) count.text(total);
         }
 
-        // Create new elements for system calls with diegetic UI panel style
-        let cursorY = firstRowY;
-        rows.forEach((syscall, i) => {
-            const subsystemKey = this.getSubsystemKeyForSyscall(syscall.name);
-            const subsystemTag = this.getSubsystemTag(subsystemKey);
-            // Unmapped calls have no subsystem to light up, so they stay inert
-            // instead of offering a link that leads nowhere.
-            const linked = subsystemKey !== "kernel_core";
-            const isPinned = linked && this.pinnedSubsystemKey === subsystemKey;
-            // Counter-derived rows (vmstat, block, sockstat) are not calls and
-            // have no anatomy to open.
-            const openable = !/^(vm|disk|net):/.test(syscall.name);
-            const displayText = `${syscall.name.toUpperCase()} ${syscall.count}`;
-            const panelY = cursorY;
-            cursorY += rowStep;
+        let cursorY = L.top + L.firstKind;
+        let spineEnd = headY;
 
-            // Create panel group for each syscall
-            const panelGroup = svg.append("g")
-                .attr("class", "syscall-panel-group")
-                .attr("data-syscall-index", i);
+        // Nothing waiting is a normal state, and it says so rather than padding
+        // rows out with numbers nobody measured.
+        if (!rows.length) {
+            text(head, L.indent, cursorY, this.placeholderNote(), 10, 0.62);
+            cursorY += L.rowStep;
+        }
 
-            // Panel background - diegetic UI style (like "SUBJECT U454.1")
-            const panel = panelGroup.append("rect")
-                .attr("x", panelX)
-                .attr("y", panelY)
-                .attr("width", panelWidth)
-                .attr("height", panelHeight)
-                .attr("rx", 8) // More rounded corners like in example
-                .attr("class", "syscall-box")
-                .style("fill", "#333") // Same base color as right menu panels
-                .style("stroke", isPinned ? subsystemTag.color : "#555") // Same border color as right menu panels
-                .style("stroke-width", "1px")
-                .style("cursor", linked ? "pointer" : "default");
-
-            // Text inside panel
-            const text = rowText(panelGroup, panelX + 8, panelY + 15, displayText, 11, "#c8ccd4");
-
-            panelGroup.append("text")
-                .attr("x", panelX + panelWidth - 8)
-                .attr("y", panelY + 15)
-                .text(subsystemTag.text)
-                .attr("class", "syscall-text syscall-subsystem-tag")
-                .style("font-family", "Share Tech Mono, monospace")
-                .style("font-size", "8px")
-                .style("text-anchor", "end")
-                .style("letter-spacing", "0.3px")
-                .style("fill", subsystemTag.color);
-
-            // A row that opens something says so; the caret is the only hint
-            // the old style has room for.
-            if (openable) {
-                panelGroup.append("text")
-                    // Clear of the widest tag ("SCHED" at 8px) sitting at -8.
-                    .attr("x", panelX + panelWidth - 40)
-                    .attr("y", panelY + 15)
-                    .text("\u25b8")
-                    .attr("class", "syscall-text syscall-caret")
-                    .style("font-family", "Share Tech Mono, monospace")
-                    .style("font-size", "9px")
-                    .style("text-anchor", "end")
-                    .style("fill", "rgba(200, 204, 212, 0.75)");
+        const waitOf = (name) => (typeof strandWait === "function" ? strandWait(name) : null)
+            || { key: "other", label: "parked", bow: 1, dot: 0 };
+        const kinds = [];
+        rows.forEach((row) => {
+            const wait = waitOf(row.name);
+            let kind = kinds.find((k) => k.wait.key === wait.key);
+            if (!kind) {
+                kind = { wait, rows: [] };
+                kinds.push(kind);
             }
-
-            // A counter row that maps to no subsystem has nothing to offer.
-            if (!linked && !openable) return;
-            panel.style("cursor", "pointer");
-
-            // Hover effects
-            panel
-                .on("mouseenter", function() {
-                    this.__originalFill = d3.select(this).style("fill");
-                    this.__originalStroke = d3.select(this).style("stroke");
-                    this.__originalStrokeWidth = d3.select(this).style("stroke-width");
-                    d3.select(this)
-                        .style("fill", "#ffffff")
-                        .style("stroke", "#ffffff")
-                        .style("stroke-width", "2px");
-                    text.style("fill", "#000000"); // Dark text on white panel
-                    // "core" is not a subsystem row, so focusing it would only dim
-                    // every bar without lighting one.
-                    if (linked) manager.emitSubsystemFocus(subsystemKey, "hover");
-                })
-                .on("mouseleave", function() {
-                    d3.select(this)
-                        .style("fill", this.__originalFill || "#333")
-                        .style("stroke", this.__originalStroke || (isPinned ? subsystemTag.color : "#555"))
-                        .style("stroke-width", this.__originalStrokeWidth || "1px");
-                    text.style("fill", "#c8ccd4");
-                    if (linked) manager.emitSubsystemFocus(null, "hover-clear");
-                })
-                .on("click", () => {
-                    // The row opens the call itself: what it is in this kernel,
-                    // the path it takes through it, and who is standing in it.
-                    // The subsystem stays lit for as long as the card is open,
-                    // so the bar below and the card tell the same story.
-                    if (openable && window.SyscallCard) {
-                        window.SyscallCard.open(
-                            syscall, { x: panelX + panelWidth, y: panelY + 11 }, subsystemTag
-                        );
-                    }
-                    if (linked) this.pinnedSubsystemKey = isPinned ? null : subsystemKey;
-                    this.renderSyscallsTable();
-                    this.emitSubsystemFocus(this.pinnedSubsystemKey, "pin-toggle");
-                });
+            kind.rows.push(row);
         });
+        kinds.sort((a, b) => L.order.indexOf(a.wait.key) - L.order.indexOf(b.wait.key));
+
+        const chipWidth = L.right - L.indent;
+        let index = 0;
+        kinds.forEach(({ wait, rows: own }, k) => {
+            if (k > 0) cursorY += L.kindGap;
+            const kindCount = own.reduce((acc, row) => acc + row.count, 0);
+            const key = root.append("g").attr("class", "syscall-panel-group syscall-legend-key");
+            const badgeY = cursorY - 3.5;
+            key.append("circle")
+                .attr("class", "syscall-box")
+                .attr("cx", L.spineX).attr("cy", badgeY).attr("r", 8)
+                .attr("fill", L.dark).attr("stroke", L.edge).attr("stroke-width", 0.95);
+            // The badge holds a strand in the look the drawing gives this wait,
+            // process end on the left, with the dot where the drawing puts one.
+            key.append("path")
+                .attr("class", "syscall-box")
+                .attr("d", `M${L.spineX - 4.5},${badgeY + 2}Q${L.spineX},${badgeY + 2 - wait.bow * 4.5} ${L.spineX + 4.5},${badgeY - 2.5}`)
+                .attr("fill", "none").attr("stroke", L.light).attr("stroke-width", 0.9);
+            if (wait.dot) {
+                key.append("circle")
+                    .attr("class", "syscall-box")
+                    .attr("cx", L.spineX - 4.5).attr("cy", badgeY + 2).attr("r", wait.dot * 0.6)
+                    .attr("fill", L.light);
+            }
+            // The kind is a bar of the right menu's, run from under its badge;
+            // the lighter part of it is the kind's share.
+            key.insert("path", ":first-child")
+                .attr("class", "syscall-box")
+                .attr("d", menuBarPath(L.spineX, badgeY - 6.5, L.right - L.spineX, 13, 6.5))
+                .attr("fill", L.bar).attr("stroke", L.edge).attr("stroke-width", 0.95);
+            key.insert("rect", "circle")
+                .attr("class", "syscall-box")
+                .attr("x", L.spineX).attr("y", badgeY - 4.5)
+                .attr("width", Math.max(0, (L.right - 7 - L.spineX) * share(kindCount))).attr("height", 9)
+                .attr("fill", L.share);
+            text(key, L.indent, cursorY - 1, wait.label.replace(/^wait /, "").toUpperCase(), 7.5, 1,
+                { spacing: "0.9px", fill: L.words });
+            text(key, L.right - 8, cursorY - 1, kindCount, 7.5, 1, { anchor: "end", fill: L.words });
+            spineEnd = badgeY;
+            cursorY += L.keyDrop;
+
+            own.forEach((syscall) => {
+                const subsystemKey = this.getSubsystemKeyForSyscall(syscall.name);
+                const subsystemTag = this.getSubsystemTag(subsystemKey);
+                // Unmapped calls have no subsystem to light up, so they stay inert
+                // instead of offering a link that leads nowhere.
+                const linked = subsystemKey !== "kernel_core";
+                const isPinned = linked && this.pinnedSubsystemKey === subsystemKey;
+                // Counter-derived rows (vmstat, block, sockstat) are not calls and
+                // have no anatomy to open.
+                const openable = !/^(vm|disk|net):/.test(syscall.name);
+                const rowY = cursorY;
+                const chipY = rowY - 10;
+                cursorY += L.rowStep;
+
+                const row = root.append("g")
+                    .attr("class", "syscall-panel-group syscall-legend-row")
+                    .attr("data-syscall-index", index)
+                    .attr("data-syscall", syscall.name);
+                index += 1;
+
+                // The calls of a kind stack under it as the reference's ladders
+                // do: dark bars nearly touching, each with a knob at its head.
+                const chip = row.append("path")
+                    .attr("class", `syscall-box syscall-legend-chip${isPinned ? " is-pinned" : ""}`)
+                    .attr("d", menuBarPath(L.indent, chipY, chipWidth, L.chipH, 5))
+                    .attr("fill", L.bar).attr("stroke", L.edge).attr("stroke-width", 0.95);
+                row.append("rect")
+                    .attr("class", "syscall-box syscall-legend-share")
+                    .attr("x", L.indent).attr("y", chipY + 2)
+                    .attr("width", Math.max(2, (chipWidth - 5) * share(syscall.count)))
+                    .attr("height", L.chipH - 4)
+                    .attr("fill", L.share)
+                    .style("pointer-events", "none");
+                row.append("circle")
+                    .attr("class", "syscall-box syscall-legend-knob")
+                    .attr("cx", L.indent + 6.5).attr("cy", chipY + L.chipH / 2).attr("r", 2.3)
+                    .attr("fill", "none").attr("stroke", L.light).attr("stroke-width", 0.8)
+                    .style("pointer-events", "none");
+                text(row, L.indent + 14, rowY, syscall.name, 9, 1, { cls: "syscall-legend-value", fill: L.words });
+                text(row, L.right - 36, rowY, syscall.count, 9, 1,
+                    { cls: "syscall-legend-value", anchor: "end", fill: L.words });
+                row.append("rect")
+                    .attr("class", `syscall-box syscall-legend-tag${isPinned ? " is-pinned" : ""}`)
+                    .attr("x", L.right - 31).attr("y", chipY + 2.5)
+                    .attr("width", 24).attr("height", L.chipH - 5).attr("rx", 1.5)
+                    .attr("fill", "transparent")
+                    .style("pointer-events", "none");
+                text(row, L.right - 19, chipY + 8.6, subsystemTag.text, 6, 1,
+                    { cls: "syscall-legend-tagtext", anchor: "middle", spacing: "0.5px", fill: L.quiet });
+
+                // A counter row that maps to no subsystem has nothing to offer.
+                if (!linked && !openable) return;
+                chip.style("cursor", "pointer");
+                row
+                    .on("mouseenter", function () {
+                        d3.select(this).classed("is-hover", true);
+                        // "core" is not a subsystem row, so focusing it would only
+                        // dim every bar without lighting one.
+                        if (linked) manager.emitSubsystemFocus(subsystemKey, "hover");
+                    })
+                    .on("mouseleave", function () {
+                        d3.select(this).classed("is-hover", false);
+                        if (linked) manager.emitSubsystemFocus(null, "hover-clear");
+                    })
+                    .on("click", () => {
+                        // The row opens the call itself: what it is in this kernel,
+                        // the path it takes through it, and who is standing in it.
+                        // The subsystem stays lit for as long as the card is open,
+                        // so the bar below and the card tell the same story.
+                        if (openable && window.SyscallCard) {
+                            window.SyscallCard.open(
+                                syscall, { x: L.right, y: rowY - 4 }, subsystemTag
+                            );
+                        }
+                        if (linked) this.pinnedSubsystemKey = isPinned ? null : subsystemKey;
+                        this.renderSyscallsTable();
+                        this.emitSubsystemFocus(this.pinnedSubsystemKey, "pin-toggle");
+                    });
+            });
+        });
+        spine.attr("x1", L.spineX).attr("x2", L.spineX).attr("y1", headY).attr("y2", spineEnd);
 
         // When the sample was taken, and whether the list had to be cut short.
         const foot = [
@@ -366,26 +519,20 @@ class SyscallsManager {
             // processes. Saying so beats passing one row off as the machine.
             this.sampleScope === "self" ? "BACKEND ONLY" : ""
         ].filter(Boolean).join("  ");
+        const footY = cursorY + L.footGap - L.rowStep + 4;
         if (foot) {
-            svg.append("text")
-                .attr("x", panelX)
-                .attr("y", 20 + frameH - 8)
-                .attr("class", "syscall-text syscall-foot syscall-box")
-                .style("font-family", "Share Tech Mono, monospace")
-                .style("font-size", "8px")
-                .style("letter-spacing", "0.5px")
-                // Dark ink: this line sits on the light frame, not on a dark panel.
-                .style("fill", "rgba(40, 44, 50, 0.6)")
-                .text(foot);
+            const footGroup = root.append("g").attr("class", "syscall-panel-group syscall-legend-foot");
+            text(footGroup, L.left, footY, foot, 8, 0.58, { spacing: "0.5px" });
         }
 
-        // The subsystem bars sit under this panel, so tell them where it now ends:
+        // The subsystem bars sit under this list, so tell them where it now ends:
         // its height moves with the number of waiters.
-        const bottom = 20 + frameH;
+        const bottom = footY + 6;
         if (window.__leftColumnCursor !== bottom) {
             window.__leftColumnCursor = bottom;
             if (window.SubsystemFocus) window.SubsystemFocus.reflow();
         }
+        placeLeftColumnPanel();
 
         debugLog(`✅ Rendered ${rows.length} system call rows`);
         this.emitSubsystemFocus(this.pinnedSubsystemKey, "render-sync");

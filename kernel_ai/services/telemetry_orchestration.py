@@ -54,6 +54,10 @@ def get_syscall_sample():
     )
 
 
+def get_parked_by_process():
+    return _syscalls_service.read_parked_by_process()
+
+
 def get_kernel_subsystem_status():
     return _core_observability_service.get_kernel_subsystem_status()
 
