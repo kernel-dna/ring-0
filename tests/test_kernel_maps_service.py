@@ -6,6 +6,15 @@ from kernel_ai.services import kernel_maps as svc
 def test_bundled_table_is_the_x86_64_numbering():
     assert svc.SYSCALL_NAMES_X86_64[0] == "read"
     assert svc.SYSCALL_NAMES_X86_64[41] == "socket"
+    # Past the hole the kernel leaves at 156, a table built by counting rows
+    # names every call after its neighbour: futex becomes sched_setaffinity.
+    assert svc.SYSCALL_NAMES_X86_64[156] == "_sysctl"
+    assert svc.SYSCALL_NAMES_X86_64[202] == "futex"
+    assert svc.SYSCALL_NAMES_X86_64[232] == "epoll_wait"
+    assert svc.SYSCALL_NAMES_X86_64[270] == "pselect6"
+    assert svc.SYSCALL_NAMES_X86_64[281] == "epoll_pwait"
+    assert svc.SYSCALL_NAMES_X86_64[425] == "io_uring_setup"
+    assert 335 not in svc.SYSCALL_NAMES_X86_64
 
 
 def test_running_table_comes_from_auditd(monkeypatch):

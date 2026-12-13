@@ -16,6 +16,10 @@ def index():
     return send_from_directory(str(PROJECT_ROOT), "index.html")
 
 
+def linux_kernel_architecture_legacy():
+    return redirect("/", code=301)
+
+
 def linux_crypto_subsystem_page():
     return render_template("linux-crypto-subsystem.html")
 

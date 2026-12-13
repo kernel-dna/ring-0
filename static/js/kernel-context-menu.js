@@ -35,7 +35,7 @@ class KernelContextMenu {
         this.hideSubmenu();
         
         // Dim radial visualization - don't change stroke-width, only opacity
-        d3.selectAll('.process-line, .process-circle, .process-name')
+        d3.selectAll('.process-line, .process-circle, .process-name, .process-strands, .kernel-thread-arc')
             .transition()
             .duration(300)
             .style('opacity', 0.2);
@@ -99,7 +99,7 @@ class KernelContextMenu {
         this.hideSubmenu();
         
         // Dim radial visualization even more - don't change stroke-width
-        d3.selectAll('.process-line, .process-circle, .process-name')
+        d3.selectAll('.process-line, .process-circle, .process-name, .process-strands, .kernel-thread-arc')
             .transition()
             .duration(300)
             .style('opacity', 0.1);
@@ -125,7 +125,7 @@ class KernelContextMenu {
 
         d3.selectAll('.kernel-flow-layer, .kernel-flow-backdrop').remove();
 
-        d3.selectAll('.process-line, .process-circle, .process-name')
+        d3.selectAll('.process-line, .process-circle, .process-name, .process-strands, .kernel-thread-arc')
             .transition()
             .duration(300)
             .style('opacity', 0.15);
@@ -808,7 +808,7 @@ class KernelContextMenu {
                 return d3.select(this).attr('data-original-stroke-width') || '0.4';
             });
         
-        d3.selectAll('.process-circle, .process-name')
+        d3.selectAll('.process-circle, .process-name, .process-strands, .kernel-thread-arc')
             .transition()
             .duration(300)
             .style('opacity', 1);

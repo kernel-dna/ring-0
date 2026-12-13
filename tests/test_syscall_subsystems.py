@@ -4,7 +4,7 @@ from kernel_ai.services.kernel_maps import SYSCALL_NAMES_X86_64
 from kernel_ai.services.syscall_subsystems import BY_CALL, SUBSYSTEMS, subsystem
 
 # in the x86_64 table, not in the kernel: removed, never built, or a futex op taken for a call
-NOT_DEFINED = {"afs_syscall", "create_module", "epoll_ctl_old", "epoll_wait_old", "get_kernel_syms",
+NOT_DEFINED = {"_sysctl", "afs_syscall", "create_module", "epoll_ctl_old", "epoll_wait_old", "get_kernel_syms",
                "getpmsg", "lookup_dcookie", "nfsservctl", "putpmsg", "query_module", "security",
                "tuxcall", "uselib", "vserver"}
 

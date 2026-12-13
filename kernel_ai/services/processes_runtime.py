@@ -7,15 +7,23 @@ focused on lightweight matrix/graph APIs.
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import logging
 import os
+import time
 
 import psutil
 
 from kernel_ai.logging_helpers import log_event
+from kernel_ai.services import slabinfo as slabinfo_service
 
 logger = logging.getLogger(__name__)
 _DEGRADATION_COUNTS = {}
+MEM_EVENTS_PATH = os.environ.get("MEM_EVENTS_OUT", "/run/kernel-ai/mem_events.json")
+MEM_EVENTS_MAX_AGE_S = 6.0
+FD_KINDS_PATH = os.environ.get("FDS_OUT", "/run/kernel-ai/fds.json")
+FD_KINDS_MAX_AGE_S = 15.0
+FD_KIND_KEYS = ("inet", "unix", "netlink", "socket", "pipe", "file", "device", "anon")
 
 
 def _record_degradation(name: str, reason: str):
@@ -33,9 +41,55 @@ def _record_degradation(name: str, reason: str):
         )
 
 
+def _count(value):
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def get_fd_kinds(path=None, max_age_s=FD_KINDS_MAX_AGE_S) -> dict:
+    """Open descriptors by kind per pid, from the root collector in deploy/ebpf/maps_collector.py.
+
+    The app cannot list a foreign process's fd directory, so ``num_fds`` is 0 for
+    most of them. A pid missing here is unknown, not empty.
+    """
+    snapshot = path or FD_KINDS_PATH
+    try:
+        if time.time() - os.path.getmtime(snapshot) > max_age_s:
+            return {}
+        with open(snapshot, "r", encoding="utf-8", errors="ignore") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    procs = data.get("processes") if isinstance(data, dict) else None
+    if not isinstance(procs, dict):
+        return {}
+    return {
+        str(pid): {key: _count(counts.get(key)) for key in FD_KIND_KEYS}
+        for pid, counts in procs.items()
+        if isinstance(counts, dict)
+    }
+
+
+PF_KTHREAD = 0x00200000
+
+
+def is_kernel_thread(pid, proc="/proc") -> bool:
+    """A kernel thread runs only in ring 0 and never makes a system call.
+
+    Told by PF_KTHREAD in the flags field of /proc/<pid>/stat; the command
+    name before it sits in parentheses and may itself hold spaces or ')'.
+    """
+    try:
+        with open(f"{proc}/{pid}/stat", "r", encoding="utf-8", errors="replace") as fh:
+            fields = fh.read().rsplit(")", 1)[1].split()
+        return bool(int(fields[6]) & PF_KTHREAD)
+    except (OSError, IndexError, ValueError):
+        return False
+
+
 def get_processes_detailed_data() -> list[dict]:
     """Collect detailed process list for process visualization UI."""
     processes = []
+    fd_kinds = get_fd_kinds()
     fields = ["pid", "name", "status", "memory_info", "cpu_percent", "num_threads", "num_fds"]
     for proc in psutil.process_iter(fields):
         try:
@@ -85,6 +139,8 @@ def get_processes_detailed_data() -> list[dict]:
                     "cpu_percent": round(float(proc.info.get("cpu_percent", 0) or 0), 1),
                     "num_threads": int(proc.info.get("num_threads", 0) or 0),
                     "num_fds": int(num_fds or 0),
+                    "fd_kinds": fd_kinds.get(str(proc.info["pid"])),
+                    "kernel_thread": is_kernel_thread(proc.info["pid"]),
                 }
             )
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
@@ -259,6 +315,35 @@ def _parse_memory_zones():
         z["buddy"] = buddy.get((z["node"], z["name"]), [])
         out.append(z)
     return out
+
+
+def get_mem_events(path=None, max_age_s=MEM_EVENTS_MAX_AGE_S):
+    """Read the BCC memory-allocator snapshot written by deploy/ebpf/mem_events_collector.py."""
+    snapshot = path or MEM_EVENTS_PATH
+    try:
+        age = max(0.0, time.time() - os.path.getmtime(snapshot))
+    except OSError:
+        return {"available": False, "reason": "no-collector"}
+    if age > max_age_s:
+        return {"available": False, "reason": "stale", "age_s": round(age, 1)}
+    try:
+        with open(snapshot, "r", encoding="utf-8", errors="ignore") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {"available": False, "reason": "unreadable"}
+    if not isinstance(data, dict) or not isinstance(data.get("rates"), dict):
+        return {"available": False, "reason": "malformed"}
+    return {
+        "available": True,
+        "age_s": round(age, 1),
+        "ts": data.get("ts"),
+        "probes": data.get("probes") if isinstance(data.get("probes"), list) else [],
+        "rates": data.get("rates") or {},
+        "alloc_orders": data.get("alloc_orders") if isinstance(data.get("alloc_orders"), list) else [],
+        "free_orders": data.get("free_orders") if isinstance(data.get("free_orders"), list) else [],
+        "procs": data.get("procs") if isinstance(data.get("procs"), list) else [],
+        "samples": data.get("samples") if isinstance(data.get("samples"), list) else [],
+    }
 
 
 def _parse_memory_psi():
@@ -1070,6 +1155,8 @@ def collect_processes_realtime():
             "kernel_memory_state": kernel_memory_state,
             "zones": _parse_memory_zones(),
             "page_kib": max(1, int(os.sysconf("SC_PAGE_SIZE") // 1024)),
+            "slab": slabinfo_service.describe(limit=8),
+            "mem_events": get_mem_events(),
         }
     except (psutil.Error, OSError, ValueError, TypeError) as exc:
         log_event(
