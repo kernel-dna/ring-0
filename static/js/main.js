@@ -358,7 +358,6 @@ function draw() {
     
     // Draw Ring-1 Execution Context
     drawRing1(centerX, centerY);
-    drawCentralPulseGridForeground(centerX, centerY);
     // The syscall gate is not drawn around Ring-1: its amber doors crowded the
     // band. The module still loads, because the atlas view reads its values.
 
@@ -397,9 +396,6 @@ function draw() {
         }
     }, 100);
 
-    // Load processes and kernel subsystems
-    loadProcessKernelMap(centerX, centerY);
-    
     // Draw additional process lines
     drawProcessKernelMap2(centerX, centerY);
     
@@ -1933,8 +1929,6 @@ function pinProcessDossier(processData, anchor) {
 
 // Draw central circle
 function drawCentralCircle(centerX, centerY) {
-    drawCentralPulseGrid(centerX, centerY);
-
     svg.append("circle")
         .attr("cx", centerX)
         .attr("cy", centerY)
@@ -1967,111 +1961,6 @@ function drawCentralCircle(centerX, centerY) {
 
     // The execution-context dial is not drawn on the nucleus: its amber
     // wedges crowded the second ring. The module still loads for the atlas.
-}
-
-function drawCentralPulseGrid(centerX, centerY) {
-    const grid = svg.append("g")
-        .attr("class", "central-pulse-grid")
-        .attr("pointer-events", "none");
-    const radii = [74, 112, 156, 204];
-
-    radii.forEach((radius, idx) => {
-        grid.append("circle")
-            .attr("cx", centerX)
-            .attr("cy", centerY)
-            .attr("r", radius)
-            .attr("fill", "none")
-            .attr("stroke", "rgba(38, 38, 38, 0.09)")
-            .attr("stroke-width", idx === 0 ? 1 : 0.7)
-            .attr("stroke-dasharray", idx % 2 === 0 ? "2 7" : "1 9");
-    });
-
-    for (let i = 0; i < 36; i += 1) {
-        const angle = (i / 36) * Math.PI * 2;
-        const inner = 78 + (i % 3) * 10;
-        const outer = 218 - (i % 4) * 13;
-        const x1 = centerX + Math.cos(angle) * inner;
-        const y1 = centerY + Math.sin(angle) * inner;
-        const x2 = centerX + Math.cos(angle) * outer;
-        const y2 = centerY + Math.sin(angle) * outer;
-        grid.append("line")
-            .attr("x1", x1)
-            .attr("y1", y1)
-            .attr("x2", x2)
-            .attr("y2", y2)
-            .attr("stroke", "rgba(38, 38, 38, 0.045)")
-            .attr("stroke-width", 0.55);
-    }
-
-    for (let i = 0; i < 72; i += 1) {
-        const angle = (i / 72) * Math.PI * 2;
-        const radius = i % 2 === 0 ? 186 : 196;
-        grid.append("circle")
-            .attr("cx", centerX + Math.cos(angle) * radius)
-            .attr("cy", centerY + Math.sin(angle) * radius)
-            .attr("r", i % 9 === 0 ? 1.7 : 1.05)
-            .attr("fill", "rgba(38, 38, 38, 0.14)");
-    }
-}
-
-function drawCentralPulseGridForeground(centerX, centerY) {
-    const grid = svg.append("g")
-        .attr("class", "central-pulse-grid central-pulse-grid-foreground")
-        .attr("pointer-events", "none");
-    const innerR = 66;
-    const outerR = 148;
-
-    [68, 92, 118, 144].forEach((radius, idx) => {
-        const ring = grid.append("circle")
-            .attr("cx", centerX)
-            .attr("cy", centerY)
-            .attr("r", radius)
-            .attr("fill", "none")
-            .attr("stroke", "rgba(24, 24, 24, 0.46)")
-            .attr("stroke-width", idx === 1 ? 1.2 : 0.85)
-            .attr("stroke-dasharray", idx % 2 === 0 ? "2 6" : "1 8")
-            .attr("opacity", 0.82);
-
-        ring.append("animate")
-            .attr("attributeName", "opacity")
-            .attr("values", "0.5;0.95;0.5")
-            .attr("dur", `${3.2 + idx * 0.35}s`)
-            .attr("repeatCount", "indefinite");
-    });
-
-    for (let i = 0; i < 64; i += 1) {
-        const angle = (i / 64) * Math.PI * 2;
-        const tickInner = innerR + (i % 4) * 5;
-        const tickOuter = outerR - (i % 5) * 4;
-        grid.append("line")
-            .attr("x1", centerX + Math.cos(angle) * tickInner)
-            .attr("y1", centerY + Math.sin(angle) * tickInner)
-            .attr("x2", centerX + Math.cos(angle) * tickOuter)
-            .attr("y2", centerY + Math.sin(angle) * tickOuter)
-            .attr("stroke", "rgba(28, 28, 28, 0.18)")
-            .attr("stroke-width", i % 8 === 0 ? 0.95 : 0.55)
-            .attr("opacity", i % 3 === 0 ? 0.58 : 0.34);
-    }
-
-    for (let i = 0; i < 96; i += 1) {
-        const angle = (i / 96) * Math.PI * 2;
-        const radius = 128 + (i % 3) * 6;
-        const dot = grid.append("circle")
-            .attr("cx", centerX + Math.cos(angle) * radius)
-            .attr("cy", centerY + Math.sin(angle) * radius)
-            .attr("r", i % 12 === 0 ? 1.8 : 1)
-            .attr("fill", "rgba(24, 24, 24, 0.46)")
-            .attr("opacity", 0.68);
-
-        if (i % 8 === 0) {
-            dot.append("animate")
-                .attr("attributeName", "opacity")
-                .attr("values", "0.28;0.9;0.28")
-                .attr("dur", "2.8s")
-                .attr("begin", `${(i % 16) * 0.08}s`)
-                .attr("repeatCount", "indefinite");
-        }
-    }
 }
 
 // Ring-1 update interval (global to prevent multiple intervals)
@@ -2509,124 +2398,405 @@ function drawPanels(width, height) {
     updatePanelData();
 }
 
-// Load processes and kernel subsystems
-function loadProcessKernelMap(centerX, centerY) {
-    window.fetchJson('/api/process-kernel-map', { cache: 'no-store' }, {
-        timeoutMs: 6500,
-        retries: 1,
-        context: 'process-kernel-map',
-        toastMessage: 'Process graph is temporarily unavailable'
-    })
-        .then(data => {
-            if (!data || data.error) {
-                throw new Error(data?.error || 'No process map data');
-            }
-            return data;
-        })
-        .then(data => {
-            drawProcessKernelMap(data, centerX, centerY);
-        })
-        .catch(error => {
-            console.error('Error fetching process-kernel-map:', error);
-            drawProcessKernelMap({}, centerX, centerY);
-        });
+// One strand per thread that is asleep in a system call right now, from its
+// process into ring 0, where the kernel holds it until the call returns. While
+// any of its threads is in the kernel the strands are the process's line; a
+// process with none keeps its plain line. A strand ends on its process and
+// never runs past it. Hovering a call in the left panel lights every thread
+// parked in it. Above the budget one strand stands for several threads, and
+// the tooltip says how many.
+//
+// The call tells what the thread waits for, and that sets the strand's look.
+// A futex or semaphore returns when another thread wakes it: a taut strand.
+// A thread waiting on a descriptor (data, a connection, readiness) bows and
+// ends in a dot. Timers, children and signals bow without one. Angles and the
+// size of a bow carry nothing.
+//
+// The strands run under the namespace plates and into ring 1 out of sight:
+// they show between ring 1 and the plates, in the gaps between plates and
+// across the clear band out to the processes.
+const STRAND_BUDGET = 1600;
+const STRAND_INK = '#1d1c18';
+const STRAND_HIDDEN_R = 88; // ring 1 is drawn at r=85
+const STRAND_THREAD_CALLS = new Set(['futex', 'futex_waitv', 'semop', 'semtimedop', 'flock']);
+const STRAND_IO_CALLS = new Set([
+    'read', 'readv', 'pread64', 'preadv', 'preadv2', 'write', 'writev', 'pwrite64', 'pwritev', 'pwritev2',
+    'recvfrom', 'recvmsg', 'recvmmsg', 'sendto', 'sendmsg', 'sendmmsg', 'accept', 'accept4', 'connect',
+    'poll', 'ppoll', 'select', 'pselect6', 'epoll_wait', 'epoll_pwait', 'epoll_pwait2',
+    'io_getevents', 'io_pgetevents', 'io_uring_enter', 'fsync', 'fdatasync', 'sync_file_range',
+    'splice', 'tee', 'sendfile', 'mq_timedreceive', 'mq_timedsend',
+]);
+const STRAND_WAITS = [
+    { key: 'thread', label: 'wait on another thread', bow: 0.1, alpha: 0.11, width: 0.5, dot: 0 },
+    { key: 'other', label: 'wait on a timer, child or signal', bow: 1, alpha: 0.12, width: 0.5, dot: 0 },
+    { key: 'io', label: 'wait on I/O', bow: 1, alpha: 0.16, width: 0.6, dot: 1.9 },
+];
+let strandRing = null;
+let strandParked = null;
+let strandScale = 1;
+let strandLitPid = null;
+let strandLitCall = null;
+
+window.addEventListener('kernel-telemetry', (event) => {
+    const detail = event.detail || {};
+    if (detail.kind !== 'syscalls' || !detail.data) return;
+    const parked = detail.data.parked;
+    strandParked = parked && typeof parked === 'object' ? parked : null;
+    if (strandRing && !isMobileLayout()) drawProcessStrands();
+});
+
+document.addEventListener('mouseover', (event) => {
+    const row = event.target && event.target.closest
+        ? event.target.closest('.syscall-panel-group[data-syscall]')
+        : null;
+    const call = row ? row.getAttribute('data-syscall') : null;
+    if (call !== strandLitCall) {
+        strandLitCall = call;
+        applyStrandLight();
+    }
+});
+
+function strandHash(seed, j, salt) {
+    let h = Math.imul(seed | 0, 374761393) ^ Math.imul(j + 1, 668265263) ^ Math.imul(salt + 7, 2246822519);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-// Draw processes and kernel subsystems
-function drawProcessKernelMap(data, centerX, centerY) {
-    const entries = Object.entries(data);
-    const numProcesses = entries.length;
+function strandWait(call) {
+    const key = STRAND_THREAD_CALLS.has(call) ? 'thread' : STRAND_IO_CALLS.has(call) ? 'io' : 'other';
+    return STRAND_WAITS.find((wait) => wait.key === key);
+}
 
-    entries.forEach(([name, kernel_files], i) => {
-        const angle = i * 2 * Math.PI / numProcesses;
-        const px = centerX + 200 * Math.cos(angle);
-        const py = centerY + 200 * Math.sin(angle);
+function strandSeed(pid, call) {
+    let h = pid | 0;
+    for (let i = 0; i < call.length; i += 1) h = Math.imul(h ^ call.charCodeAt(i), 16777619);
+    return h;
+}
 
-        // Curve to process
-        const cx1 = centerX + (px - centerX) * 0.3 + (Math.random() - 0.5) * 40;
-        const cy1 = centerY + (py - centerY) * 0.3 + (Math.random() - 0.5) * 40;
-        const cx2 = centerX + (px - centerX) * 0.7 + (Math.random() - 0.5) * 40;
-        const cy2 = centerY + (py - centerY) * 0.7 + (Math.random() - 0.5) * 40;
+function processWeight(process) {
+    const fds = process.fd_kinds ? Object.values(process.fd_kinds).reduce((a, b) => a + b, 0) : 0;
+    return Math.max(1, process.num_threads || 0) + fds;
+}
 
-        const path = `M${centerX},${centerY} C${cx1},${cy1} ${cx2},${cy2} ${px},${py}`;
+function parkedCalls(pid) {
+    const calls = strandParked && strandParked[String(pid)];
+    if (!calls) return [];
+    return Object.entries(calls)
+        .filter(([, n]) => n > 0)
+        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+}
 
-        // Draw main process line with animation
-        const mainLine = svg.append("path")
-            .attr("d", path)
-            .attr("class", "curve-path")
-            .attr("stroke", "url(#lineGradient)") // Use gradient for depth
-            .attr("opacity", 0) // Start invisible
-            .attr("stroke-dasharray", function() {
-                const length = this.getTotalLength();
-                return length + " " + length;
-            })
-            .attr("stroke-dashoffset", function() {
-                return this.getTotalLength();
-            });
+function strandSummary(process) {
+    if (process.kernel_thread) return 'kernel thread, always in ring 0, makes no system calls';
+    if (!strandParked) return 'not sampled';
+    const calls = parkedCalls(process.pid);
+    if (!calls.length) return 'no thread';
+    const parked = calls.reduce((acc, [, n]) => acc + n, 0);
+    const of = process.num_threads >= parked ? ` of ${process.num_threads}` : '';
+    const threads = parked === 1 && !of ? 'thread' : 'threads';
+    const groups = ['thread', 'io', 'other'].map((key) => {
+        const own = calls.filter(([call]) => strandWait(call).key === key);
+        const n = own.reduce((acc, [, count]) => acc + count, 0);
+        const named = own.map(([call, count]) => (own.length > 1 ? `${count} ${call}` : call)).join(', ');
+        return n ? `${n} ${strandWait(own[0][0]).label} (${named})` : null;
+    }).filter(Boolean);
+    return `${parked}${of} ${threads}: ${groups.join(' · ')}`
+        + (strandScale > 1 ? ` (1 strand = ${strandScale})` : '');
+}
 
-        // Animate main line appearance
-        mainLine.transition()
-            .duration(400 + Math.random() * 200) // Random duration 400-600ms
-            .delay(i * 30) // Staggered animation
-            .attr("opacity", 1 + Math.random() * 0.07)
-            .attr("stroke-dashoffset", 0);
+function setStrandRing(slots, centerX, centerY) {
+    strandRing = { slots, centerX, centerY };
+    drawProcessStrands();
+}
 
-        // Process circle with animation
-        const processCircle = svg.append("circle")
-            .attr("cx", px)
-            .attr("cy", py)
-            .attr("r", 0) // Start with radius 0
-            .attr("class", "node-circle")
-            .attr("opacity", 0); // Start invisible
+function drawProcessStrands() {
+    svg.selectAll('.process-strands').remove();
+    svg.selectAll('.process-line.strand-carried').classed('strand-carried', false);
+    const { slots, centerX, centerY } = strandRing;
+    const bundles = slots
+        .map((slot) => ({ slot, calls: parkedCalls(slot.process.pid) }))
+        .filter((bundle) => bundle.calls.length);
+    const total = bundles.reduce((acc, bundle) => acc + bundle.calls.reduce((a, [, n]) => a + n, 0), 0);
+    strandScale = Math.max(1, Math.ceil(total / STRAND_BUDGET));
+    window.__strandMeta = { strands: 0, threads: total, scale: strandScale, processes: bundles.length };
+    if (!total) return;
+    const slotWidth = (Math.PI * 2) / slots.length;
+    const pt = (r, a) => `${(centerX + r * Math.cos(a)).toFixed(1)},${(centerY + r * Math.sin(a)).toFixed(1)}`;
+    const layer = svg.append('g').attr('class', 'process-strands').attr('pointer-events', 'none');
+    layer.lower();
+    maskStrandsUnderPlates(layer, centerX, centerY);
+    if (window.kernelContextMenu && window.kernelContextMenu.currentView) layer.style('opacity', 0.2);
+    const pinnedPid = pinnedProcessDossier && pinnedProcessDossier.process ? pinnedProcessDossier.process.pid : null;
+    let drawn = 0;
+    bundles.forEach(({ slot, calls }) => {
+        const { process, angle, distance } = slot;
+        const n = calls.reduce((acc, [, count]) => acc + Math.ceil(count / strandScale), 0);
+        const spread = slotWidth * 0.45 + 0.012 * Math.sqrt(n);
+        const bundle = layer.append('g').attr('class', 'strand-bundle').attr('data-pid', process.pid);
+        const rank = (call) => STRAND_WAITS.indexOf(strandWait(call));
+        [...calls].sort((a, b) => rank(a[0]) - rank(b[0])).forEach(([call, count]) => {
+            const wait = strandWait(call);
+            const seed = strandSeed(process.pid, call);
+            const strands = Math.ceil(count / strandScale);
+            let d = '';
+            let ends = '';
+            for (let s = 0; s < strands; s += 1) {
+                const r0 = 56 + strandHash(seed, s, 1) * 30;
+                const r3 = distance * (0.94 + 0.06 * strandHash(seed, s, 2));
+                const a0 = angle + (strandHash(seed, s, 3) - 0.5) * 0.3;
+                const a3 = angle + (strandHash(seed, s, 4) - 0.5) * 2 * spread;
+                const bend = (strandHash(seed, s, 5) - 0.35) * 0.55 * wait.bow;
+                const end = pt(r3, a3);
+                d += `M${pt(r0, a0)}C${pt(r0 + (r3 - r0) * 0.34, a0 + (a3 - a0) * 0.2 + bend)} `
+                    + `${pt(r0 + (r3 - r0) * 0.68, a0 + (a3 - a0) * 0.65 + bend * 0.8)} ${end}`;
+                ends += `M${end}h0`;
+            }
+            bundle.append('path')
+                .attr('class', 'strand')
+                .attr('data-call', call)
+                .attr('data-wait', wait.key)
+                .attr('d', d)
+                .attr('fill', 'none')
+                .attr('stroke', STRAND_INK)
+                .attr('stroke-opacity', wait.alpha)
+                .attr('stroke-width', wait.width);
+            if (wait.dot) {
+                bundle.append('path')
+                    .attr('class', 'strand-ends')
+                    .attr('data-call', call)
+                    .attr('d', ends)
+                    .attr('stroke', STRAND_INK)
+                    .attr('stroke-opacity', Math.min(0.5, wait.alpha * 2.6))
+                    .attr('stroke-width', wait.dot)
+                    .attr('stroke-linecap', 'round');
+            }
+            drawn += strands;
+        });
+        if (process.pid !== pinnedPid) {
+            svg.select(`.process-line[data-pid="${process.pid}"]`).classed('strand-carried', true);
+        }
+    });
+    window.__strandMeta.strands = drawn;
+    applyStrandLight();
+}
 
-        // Animate process circle appearance
-        processCircle.transition()
-            .duration(200)
-            .delay(i * 30 + 300) // Appear after line animation
-            .attr("r", 4)
-            .attr("opacity", 1);
+// Other modules add their gradients and filters to the first defs they find,
+// so the mask goes into that one and only the mask is replaced on a redraw.
+function maskStrandsUnderPlates(layer, centerX, centerY) {
+    svg.selectAll('#process-strands-mask').remove();
+    let defs = svg.select('defs');
+    if (defs.empty()) defs = svg.insert('defs', ':first-child');
+    const far = { x: -10000, y: -10000, width: 20000, height: 20000 };
+    const mask = defs.append('mask')
+        .attr('id', 'process-strands-mask')
+        .attr('maskUnits', 'userSpaceOnUse')
+        .attr('maskContentUnits', 'userSpaceOnUse')
+        .attr('x', far.x).attr('y', far.y).attr('width', far.width).attr('height', far.height);
+    mask.append('rect')
+        .attr('x', far.x).attr('y', far.y).attr('width', far.width).attr('height', far.height)
+        .attr('fill', '#fff');
+    mask.append('circle').attr('cx', centerX).attr('cy', centerY).attr('r', STRAND_HIDDEN_R).attr('fill', '#000');
+    svg.selectAll('.namespace-sector-hit, .namespace-sector-empty').each(function () {
+        mask.append('path')
+            .attr('d', this.getAttribute('d'))
+            .attr('transform', this.getAttribute('transform'))
+            .attr('fill', '#000');
+    });
+    layer.attr('mask', 'url(#process-strands-mask)');
+}
 
-        // Process name with animation
-        const processText = svg.append("text")
-            .attr("x", px)
-            .attr("y", py - 12)
-            .attr("text-anchor", "middle")
-            .attr("font-size", 11)
-            .attr("fill", "#222")
-            .attr("opacity", 0) // Start invisible
-            .text(name);
+// The kernel threads' arc gets a drafting dimension: a line just outside the
+// dots with a tick at each end. A note on why no strand leaves them runs inside
+// the dots from nine o'clock down, in the band the strands would have used,
+// and stops above the I/O layer, which rises into the ring on short screens.
+// It drops its tail when the room runs out.
+function drawKernelThreadArc(slots, centerX, centerY) {
+    svg.selectAll('.kernel-thread-arc').remove();
+    const own = slots.filter((slot) => slot.process.kernel_thread);
+    if (own.length < 2) return;
+    const step = (Math.PI * 2) / slots.length;
+    const a0 = own[0].angle - step / 2;
+    const a1 = own[own.length - 1].angle + step / 2;
+    const r = Math.max(...own.map((slot) => slot.distance)) + 9;
+    const pt = (radius, a) => `${(centerX + radius * Math.cos(a)).toFixed(1)},${(centerY + radius * Math.sin(a)).toFixed(1)}`;
+    const layer = svg.append('g').attr('class', 'kernel-thread-arc').attr('pointer-events', 'none');
+    layer.append('path')
+        .attr('d', `M${pt(r, a0)}A${r},${r} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${pt(r, a1)}`)
+        .attr('fill', 'none')
+        .attr('stroke', '#3a3d44')
+        .attr('stroke-opacity', 0.5)
+        .attr('stroke-width', 0.7);
+    [a0, a1].forEach((a) => {
+        layer.append('path')
+            .attr('d', `M${pt(r - 5, a)}L${pt(r + 5, a)}`)
+            .attr('stroke', '#3a3d44')
+            .attr('stroke-opacity', 0.6)
+            .attr('stroke-width', 0.8);
+    });
+    const textR = Math.min(...own.map((slot) => slot.distance)) - 8;
+    const geom = window.__ioLayerGeometry;
+    const floor = ((geom ? geom.surfaceY - 30 : centerY + textR * 0.7) - centerY) / textR;
+    const lowest = Math.max(a0 + 0.02, floor >= 1 ? -Infinity : Math.PI - Math.asin(Math.max(-1, floor)));
+    const start = a1 - 0.02;
+    if (start - lowest < 0.1) return;
+    layer.append('path')
+        .attr('id', 'kernel-thread-arc-note')
+        .attr('d', `M${pt(textR, start)}A${textR},${textR} 0 ${start - lowest > Math.PI ? 1 : 0} 0 ${pt(textR, lowest)}`)
+        .attr('fill', 'none');
+    const room = textR * (start - lowest);
+    const note = layer.append('text').attr('class', 'kernel-thread-note');
+    const path = note.append('textPath').attr('href', '#kernel-thread-arc-note');
+    const fits = [
+        `KERNEL THREADS ${own.length} · ALWAYS IN RING 0 · NO SYSTEM CALLS`,
+        `KERNEL THREADS ${own.length} · NO SYSTEM CALLS`,
+        `KERNEL THREADS ${own.length}`,
+    ].find((line) => {
+        path.text(line);
+        return note.node().getComputedTextLength() <= room;
+    });
+    if (!fits) note.remove();
+}
 
-        // Animate process text appearance
-        processText.transition()
-            .duration(150)
-            .delay(i * 30 + 500) // Appear after circle animation
-            .attr("opacity", 1);
+function lightProcessStrands(pid) {
+    strandLitPid = pid;
+    applyStrandLight();
+}
 
-        // Kernel subsystems
-        kernel_files.forEach((subsystem, j) => {
-            const subAngle = angle + (j - kernel_files.length/2 + 0.5) * 0.3;
-            const subX = px + 25 * Math.cos(subAngle);
-            const subY = py + 25 * Math.sin(subAngle);
+function applyStrandLight() {
+    if (!svg) return;
+    svg.selectAll('.process-strands .strand-lit').classed('strand-lit', false);
+    if (strandLitPid != null) {
+        svg.select(`.strand-bundle[data-pid="${strandLitPid}"]`).classed('strand-lit', true);
+    }
+    if (strandLitCall) {
+        svg.selectAll(`.process-strands path[data-call="${CSS.escape(strandLitCall)}"]`).classed('strand-lit', true);
+    }
+    const litCalls = strandLitPid != null ? new Set(parkedCalls(strandLitPid).map(([call]) => call)) : null;
+    svg.selectAll('.syscall-legend-row').classed('syscall-lit', function () {
+        return !!litCalls && litCalls.has(this.getAttribute('data-syscall'));
+    });
+}
 
-            svg.append("circle")
-                .attr("cx", subX)
-                .attr("cy", subY)
-                .attr("r", 3)
-                .attr("fill", "#888")
-                .attr("stroke", "#555")
-                .attr("stroke-width", 0.5);
+// Names for the processes with the largest bundles, one per name, at the node
+// the bundle runs to. Every other process is named by its tooltip.
+const PROCESS_NAME_COUNT = 8;
+const PROCESS_NAME_CHAR_PX = 6.6;
+const PROCESS_NAME_ALWAYS = new Set(['nginx', 'sshd']);
+const PROCESS_NAME_NEVER = new Set(['systemd-logind']);
+// Drawn over the ring on narrow screens; a name under them would be cut.
+const PROCESS_NAME_OBSTACLES = '.right-menu-item-group, .syscall-box, .connection-row, .subsystem-indicator-row, '
+    + '.ipc-orbit-station text, .bezier-decor-layer > text';
+let processNameArgs = null;
+let processNameObstacles = '';
 
-            svg.append("line")
-                .attr("x1", px)
-                .attr("y1", py)
-                .attr("x2", subX)
-                .attr("y2", subY)
-                .attr("stroke", "rgba(100, 100, 100, 0.3)")
-                .attr("stroke-width", 0.5);
+// The syscall panel and the connection rows redraw on their own polls with as
+// many rows as there are entries; the event fires just before they render.
+window.addEventListener('kernel-telemetry', (event) => {
+    const kind = event.detail && event.detail.kind;
+    if (!processNameArgs || isMobileLayout() || (kind !== 'connections' && kind !== 'syscalls')) return;
+    setTimeout(() => {
+        if (!(window.kernelContextMenu && window.kernelContextMenu.currentView)) {
+            drawProcessNames(...processNameArgs, false);
+        }
+    }, 0);
+});
+
+// The ring's words come from separate modules on their own timers, and none of
+// them knows where the others put theirs. After any redraw a label that lands
+// on one of a higher rank is hidden until it is clear again. The panels rank
+// first and are never hidden; then the process names, the I/O readouts, the
+// IPC orbit, the files on the I/O rail. A unit hides all its words together.
+const LABEL_RANKS = [
+    '.syscall-panel-group, .connection-row, .right-menu-item-group, .subsystem-indicator-row',
+    '.process-name-layer .process-name',
+    '.bezier-decor-layer > text',
+    '.ipc-orbit-live > text',
+    '.ipc-orbit-station',
+    '.io-file-marker, .io-proc-file-marker',
+];
+let labelDeclutterQueued = false;
+
+new MutationObserver(() => {
+    if (labelDeclutterQueued) return;
+    labelDeclutterQueued = true;
+    queueMicrotask(declutterLabels);
+}).observe(svg.node(), { childList: true, subtree: true });
+
+function declutterLabels() {
+    labelDeclutterQueued = false;
+    const kept = [];
+    const hits = (a) => kept.some((b) => a.left < b.right - 1 && b.left < a.right - 1
+        && a.top < b.bottom - 1 && b.top < a.bottom - 1);
+    LABEL_RANKS.forEach((selector, rank) => {
+        svg.node().querySelectorAll(selector).forEach((unit) => {
+            const words = unit.tagName === 'text' ? [unit] : [...unit.querySelectorAll('text')];
+            const boxes = (rank === 0 ? [unit] : words)
+                .map((el) => el.getBoundingClientRect())
+                .filter((r) => r.width && r.height);
+            const crowded = rank > 0 && boxes.some(hits);
+            if (rank > 0) words.forEach((word) => word.classList.toggle('label-crowded', crowded));
+            if (!crowded) kept.push(...boxes);
         });
     });
+    // The ring runs through the I/O layer, which rises into it on short screens.
+    // A process dot under a word breaks for it, as a drafted line does.
+    svg.node().querySelectorAll('.process-node-group:not(.process-pinned) circle.process-node').forEach((dot) => {
+        dot.classList.toggle('label-crowded', hits(dot.getBoundingClientRect()));
+    });
+}
 
-    d3.selectAll('.central-circle-door').raise();
+function drawProcessNames(slots, centerX, centerY, force = true) {
+    processNameArgs = [slots, centerX, centerY];
+    const origin = svg.node().getBoundingClientRect();
+    const blocked = [...document.querySelectorAll(PROCESS_NAME_OBSTACLES)].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { x0: r.left - origin.left, x1: r.right - origin.left, y0: r.top - origin.top, y1: r.bottom - origin.top };
+    });
+    const obstacles = blocked.map((b) => [b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')).join(';');
+    if (!force && obstacles === processNameObstacles && !svg.select('.process-name-layer').empty()) return;
+    processNameObstacles = obstacles;
+    svg.selectAll('.process-name-layer').remove();
+    const layer = svg.append('g').attr('class', 'process-name-layer').attr('pointer-events', 'none');
+    const ranked = slots
+        .map((slot) => {
+            const name = (slot.process.name || '').trim();
+            const base = name.split(':')[0].trim();
+            const always = PROCESS_NAME_ALWAYS.has(base);
+            return { ...slot, label: always ? base : name, weight: processWeight(slot.process), always, never: PROCESS_NAME_NEVER.has(name) };
+        })
+        .filter((slot) => !slot.never && (slot.always || slot.weight > 1))
+        .sort((a, b) => Number(b.always) - Number(a.always) || b.weight - a.weight);
+    const seen = new Set();
+    const placed = [];
+    for (const slot of ranked) {
+        if (placed.length >= PROCESS_NAME_COUNT) break;
+        const name = slot.label.slice(0, 18);
+        if (!name || seen.has(name)) continue;
+        const cos = Math.cos(slot.angle);
+        const sin = Math.sin(slot.angle);
+        const nodeX = centerX + slot.distance * cos;
+        const nodeY = centerY + slot.distance * sin;
+        const x = nodeX + 8 * cos + (cos < 0 ? -4 : 4);
+        const y = nodeY + 8 * sin + 4;
+        const w = name.length * PROCESS_NAME_CHAR_PX;
+        const left = cos < 0 ? x - w : x;
+        const box = { x0: left - 4, x1: left + w + 4, y0: y - 13, y1: y + 5 };
+        const hits = (b) => b.x0 < box.x1 && box.x0 < b.x1 && b.y0 < box.y1 && box.y0 < b.y1;
+        if (placed.some(hits) || blocked.some(hits)) continue;
+        seen.add(name);
+        placed.push(box);
+        layer.append('circle')
+            .attr('class', 'process-circle')
+            .attr('cx', nodeX)
+            .attr('cy', nodeY)
+            .attr('r', 3);
+        layer.append('text')
+            .attr('class', 'process-name')
+            .attr('x', x)
+            .attr('y', y)
+            .attr('text-anchor', cos < 0 ? 'end' : 'start')
+            .text(name);
+    }
 }
 
 // Draw additional process lines (without circles and names)
@@ -2820,9 +2990,18 @@ function drawProcessKernelMap2(centerX, centerY) {
                 console.warn('⚠️ No process selected for highlighting');
             }
             d3.selectAll('.process-interaction-module').remove();
-            
-            processes.forEach((process, i) => {
-                const angle = i * 2 * Math.PI / numProcesses;
+            const strandSlots = [];
+            // Kernel threads run only in ring 0 and never make a system call, so
+            // they carry no strands. They share one arc, ending at nine o'clock
+            // and running down under the nucleus, instead of leaving gaps around
+            // the ring; each group keeps pid order.
+            const kernelThreads = processes.filter((p) => p && p.kernel_thread);
+            const ringOrder = kernelThreads.concat(processes.filter((p) => !(p && p.kernel_thread)));
+            const ringStep = 2 * Math.PI / numProcesses;
+            const ringStart = kernelThreads.length ? Math.PI - (kernelThreads.length - 0.5) * ringStep : 0;
+
+            ringOrder.forEach((process, i) => {
+                const angle = ringStart + i * ringStep;
                 
                 // Calculate line length based on memory usage
                 const memoryMb = process.memory_mb || 0;
@@ -2843,6 +3022,7 @@ function drawProcessKernelMap2(centerX, centerY) {
                     processAnchorsByName.get(normalizedName).push({ x: px, y: py, pid: process.pid, name: process.name });
                 }
                 processAtPid.set(process.pid, { x: px, y: py });
+                strandSlots.push({ process, angle, distance });
 
                 // Curve to process (same style as original)
                 const cx1 = centerX + (px - centerX) * 0.3 + (Math.random() - 0.5) * 40;
@@ -2887,13 +3067,13 @@ function drawProcessKernelMap2(centerX, centerY) {
                 // Determine if this is the highlighted process
                 const isHighlighted = highlightedProcess && process.pid === highlightedProcess.pid;
                 const isPinnedProcess = pinnedProcessDossier && pinnedProcessDossier.process?.pid === process.pid;
-                const baseRadius = isPinnedProcess ? 4.8 : (isHighlighted ? 3 : (mobileLayout ? 2.3 : 1)); // Larger for highlighted/pinned process
+                const baseRadius = isPinnedProcess ? 4.8 : (isHighlighted ? 3 : (mobileLayout ? 2.3 : (process.kernel_thread ? 1.6 : 1))); // Larger for highlighted/pinned process
                 const hoverRadius = baseRadius * 2.5; // Radius when hovering
                 const hitAreaRadius = 12; // Invisible hit area for easier clicking
                 
                 // Create group for process node
                 const processGroup = svg.append("g")
-                    .attr("class", "process-node-group")
+                    .attr("class", process.kernel_thread ? "process-node-group process-kernel-thread" : "process-node-group")
                     .attr("data-pid", process.pid)
                     .datum(process); // Store process data in group
                 
@@ -2984,6 +3164,7 @@ function drawProcessKernelMap2(centerX, centerY) {
                                 });
                         };
                         processGroup.classed("hovered", true);
+                        lightProcessStrands(processData.pid);
                         if (window.KernelTraceLens) window.KernelTraceLens.show(processData);
                         pulse();
                         
@@ -3011,6 +3192,7 @@ function drawProcessKernelMap2(centerX, centerY) {
                             <strong>PID:</strong> ${processData.pid}<br>
                             <strong>Memory:</strong> ${processData.memory_mb} MB<br>
                             <strong>Status:</strong> ${processData.status}<br>
+                            <strong>In the kernel:</strong> ${strandSummary(processData)}<br>
                             <em>Loading details...</em>
                         `);
                         
@@ -3029,6 +3211,7 @@ function drawProcessKernelMap2(centerX, centerY) {
                                 <strong>PID:</strong> ${processData.pid}<br>
                                 <strong>Memory:</strong> ${processData.memory_mb} MB<br>
                                 <strong>Status:</strong> ${processData.status}<br>
+                                <strong>In the kernel:</strong> ${strandSummary(processData)}<br>
                                 <hr style="margin: 5px 0; border-color: #555;">
                             `;
                         
@@ -3058,7 +3241,10 @@ function drawProcessKernelMap2(centerX, centerY) {
                         
                         // File descriptors info
                         if (fdsData && !fdsData.error) {
-                            detailsHtml += `<strong>File Descriptors:</strong> ${fdsData.num_fds || 0}<br>`;
+                            const fdTotal = processData.fd_kinds
+                                ? Object.values(processData.fd_kinds).reduce((a, b) => a + b, 0)
+                                : (fdsData.num_fds || 0);
+                            detailsHtml += `<strong>File Descriptors:</strong> ${fdTotal}<br>`;
                             if (fdsData.connections && fdsData.connections.length > 0) {
                                 detailsHtml += `<strong>Connections:</strong> ${fdsData.connections.length}<br>`;
                             }
@@ -3108,6 +3294,7 @@ function drawProcessKernelMap2(centerX, centerY) {
                         if (window.KernelTraceLens) window.KernelTraceLens.scheduleHide();
                         // Stop pulsing animation
                         processGroup.classed("hovered", false);
+                        lightProcessStrands(null);
                         circle.interrupt(); // Stop any ongoing transitions
                         
                         // Reset circle size on mouseout
@@ -3151,8 +3338,13 @@ function drawProcessKernelMap2(centerX, centerY) {
             });
 
             // IPC outer ring is desktop-only; mobile mode keeps only central process composition.
+            // The phone opens on the flow circuit, so the hair would only cost DOM
+            // there, and it names its processes in drawMobileProcessLabels.
             if (!mobileLayout) {
+                setStrandRing(strandSlots, centerX, centerY);
+                drawKernelThreadArc(strandSlots, centerX, centerY);
                 drawIpcRelationshipRing(centerX, centerY, processAnchorsByName);
+                drawProcessNames(strandSlots, centerX, centerY);
             } else {
                 stopIpcOrbit();
                 d3.selectAll('.ipc-ring-layer').remove();
@@ -3161,11 +3353,8 @@ function drawProcessKernelMap2(centerX, centerY) {
             renderProcessDossier();
             if (window.KernelTraceLens) window.KernelTraceLens.refresh();
 
-            // Process lines radiate from the center and wash out the pulse grid;
-            // lift it back above them so the central lattice stays visible.
-            d3.selectAll('.central-pulse-grid-foreground').raise();
-            // Those same lines land over the nucleus and would swallow the
-            // click that opens the flow circuit.
+            // Process lines radiate from the center, land over the nucleus and
+            // would swallow the click that opens the flow circuit.
             d3.selectAll('.central-circle-door').raise();
         })
         .catch(error => {

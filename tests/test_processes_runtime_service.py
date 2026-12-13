@@ -196,3 +196,68 @@ def test_memory_zones_read_zoneinfo_and_buddyinfo(monkeypatch):
     assert dma32["buddy"][0] == 2703 and dma32["buddy"][10] == 24 and len(dma32["buddy"]) == 11
     # Node stats sit under the first zone; they are not that zone's counters.
     assert dma["active_anon"] != 161757 and "slab_reclaimable" not in dma
+
+
+def test_get_mem_events_reads_snapshot_and_handles_missing(tmp_path):
+    missing = svc.get_mem_events(path=str(tmp_path / "nope.json"))
+    assert missing["available"] is False and missing["reason"] == "no-collector"
+
+    snap = tmp_path / "mem_events.json"
+    snap.write_text(
+        '{"ts": 123.4, "probes": ["kmem:mm_page_alloc"], "rates": {"alloc_pages": 42.0}, '
+        '"procs": [{"comm": "python3", "alloc_pages": 42.0, "free_pages": 10.0, "max_order": 2}], '
+        '"samples": [{"pfn": 5000, "order": 1, "kind": "alloc", "comm": "python3"}]}',
+        encoding="utf-8",
+    )
+    ok = svc.get_mem_events(path=str(snap), max_age_s=60.0)
+    assert ok["available"] is True
+    assert ok["rates"]["alloc_pages"] == 42.0
+    assert ok["samples"][0]["pfn"] == 5000 and ok["procs"][0]["comm"] == "python3"
+
+
+def test_get_fd_kinds_reads_snapshot_and_treats_absence_as_unknown(tmp_path):
+    assert svc.get_fd_kinds(path=str(tmp_path / "nope.json")) == {}
+
+    snap = tmp_path / "fds.json"
+    snap.write_text(
+        '{"ts": 1.0, "processes": {"1": {"unix": 21, "netlink": 3, "pipe": 4, "file": 9, "device": 2, "anon": 17}, '
+        '"2": {"unix": 0}, "3": "garbage"}}',
+        encoding="utf-8",
+    )
+    kinds = svc.get_fd_kinds(path=str(snap), max_age_s=60.0)
+    assert kinds["1"] == {"inet": 0, "unix": 21, "netlink": 3, "socket": 0, "pipe": 4, "file": 9, "device": 2, "anon": 17}
+    assert sum(kinds["2"].values()) == 0
+    assert "3" not in kinds
+    assert svc.get_fd_kinds(path=str(snap), max_age_s=-1.0) == {}
+
+
+def test_processes_detailed_carries_fd_kinds_only_for_known_pids(tmp_path, monkeypatch):
+    import os
+
+    snap = tmp_path / "fds.json"
+    snap.write_text(
+        '{"ts": 1.0, "processes": {"%d": {"inet": 2, "pipe": 1, "file": 3}}}' % os.getpid(),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(svc, "FD_KINDS_PATH", str(snap))
+    rows = {row["pid"]: row for row in svc.get_processes_detailed_data()}
+    mine = rows[os.getpid()]["fd_kinds"]
+    assert (mine["inet"], mine["pipe"], mine["file"], mine["unix"]) == (2, 1, 3, 0)
+    others = [row for pid, row in rows.items() if pid != os.getpid()]
+    assert others and all(row["fd_kinds"] is None for row in others)
+
+
+def test_kernel_threads_are_told_by_pf_kthread_not_by_their_name(tmp_path):
+    def stat(pid, comm, flags):
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "stat").write_text(
+            f"{pid} ({comm}) S 2 0 0 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0\n", encoding="utf-8"
+        )
+
+    stat(7, "kworker/0:1-events", 0x04208060)
+    stat(8, "evil) S 2 0 0 0 -1 2097152", 0x00400100)
+    stat(9, "sshd", 0x00400140)
+    assert svc.is_kernel_thread(7, proc=str(tmp_path)) is True
+    assert svc.is_kernel_thread(8, proc=str(tmp_path)) is False
+    assert svc.is_kernel_thread(9, proc=str(tmp_path)) is False
+    assert svc.is_kernel_thread(10, proc=str(tmp_path)) is False

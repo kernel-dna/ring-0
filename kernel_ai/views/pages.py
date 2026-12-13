@@ -6,6 +6,7 @@ bp = Blueprint("pages", __name__)
 
 _PAGE_ROUTES = [
     ("/", "index", h.index),
+    ("/linux-kernel-architecture", "linux_kernel_architecture_legacy", h.linux_kernel_architecture_legacy),
     ("/linux-crypto-subsystem", "linux_crypto_subsystem_page", h.linux_crypto_subsystem_page),
     ("/crypto", "crypto_page_legacy", h.crypto_page_legacy),
     ("/linux-security-subsystem", "linux_security_subsystem_page", h.linux_security_subsystem_page),

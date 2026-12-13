@@ -1094,7 +1094,7 @@ class MemorySubsystemVisualization {
     }
 
     tooltipLines(hit, G) {
-        if (['fcell', 'fkind', 'fbud', 'frate'].includes(hit.kind)) return this.fieldTooltip(hit);
+        if (['fcell', 'fkind', 'fbud', 'frate', 'fslab', 'fproc'].includes(hit.kind)) return this.fieldTooltip(hit);
         const M = MemorySubsystemVisualization;
         const sum = G ? G.sum : (this.telemetry?.memory_visual?.summary || {});
         const pct = (mb) => `${((100 * mb) / Math.max(1, G ? G.total : Number(sum.total_mb) || 1)).toFixed(1)}% of RAM`;
@@ -1603,6 +1603,7 @@ class MemorySubsystemVisualization {
             F.shown = shown;
             F.flashes = prev.flashes;
             F.spikes = prev.spikes;
+            F.pfnQueue = prev.pfnQueue || [];
             F.flips = [];
             for (let i = 0; i < F.N; i++) {
                 if (F.kinds[i] !== shown[i]) F.flips.push({ i, to: F.kinds[i], at: now + Math.random() * M.FLIP_MS });
@@ -1614,7 +1615,25 @@ class MemorySubsystemVisualization {
             F.flips = [];
             F.flashes = [];
             F.spikes = [];
+            F.pfnQueue = [];
             F.lastFlips = 0;
+        }
+        this.slabInfo = mv.slab && mv.slab.source?.available ? mv.slab : null;
+        this.memEvents = mv.mem_events && mv.mem_events.available ? mv.mem_events : null;
+        if (this.memEvents && this.memEvents.ts !== this.lastMemEvTs) {
+            this.lastMemEvTs = this.memEvents.ts;
+            const samples = Array.isArray(this.memEvents.samples) ? this.memEvents.samples : [];
+            const n = samples.length;
+            samples.forEach((s, idx) => {
+                const cell = Math.floor((Number(s.pfn) - F.base) / F.cp);
+                if (cell < 0 || cell >= F.N) return;
+                F.pfnQueue.push({
+                    i: cell, order: Number(s.order) || 0, kind: s.kind, comm: s.comm || '?',
+                    at: now + (n > 1 ? (idx / n) * M.FLIP_MS : 0)
+                });
+            });
+            F.pfnQueue.sort((a, b) => a.at - b.at);
+            if (F.pfnQueue.length > 240) F.pfnQueue = F.pfnQueue.slice(-240);
         }
         F.paths = null;
         this.field = F;
@@ -1752,7 +1771,7 @@ class MemorySubsystemVisualization {
         this.spikeQ = this.spikeQ || {};
         this.spikeAcc = this.spikeAcc || {};
         const kinds = [
-            { id: 'fault', rate: Math.max(0, this.shownRate('pgfault') - this.shownRate('pgmajfault')), on: lruKinds, life: 0.6, h: 16, lift: 0.45 },
+            ...(this.memEvents ? [] : [{ id: 'fault', rate: Math.max(0, this.shownRate('pgfault') - this.shownRate('pgmajfault')), on: lruKinds, life: 0.6, h: 16, lift: 0.45 }]),
             { id: 'major', rate: this.shownRate('pgmajfault'), on: lruKinds, life: 1.1, h: 36, lift: 0.85 },
             { id: 'refault', rate: this.shownRate('workingset_refault_file') + this.shownRate('workingset_refault_anon'), on: lruKinds, life: 1.1, h: 28, tone: 'amber' }
         ];
@@ -1799,6 +1818,22 @@ class MemorySubsystemVisualization {
         }
         if (!F.paths || (landed && now - F.paths.at > 90) || (F.paths.stale && now - F.paths.at > 90)) this.buildFieldPaths(F, G);
         else if (landed) F.paths.stale = true;
+        while (F.pfnQueue && F.pfnQueue.length && F.pfnQueue[0].at <= now) {
+            const ev = F.pfnQueue.shift();
+            if (F.spikes.length < 500) {
+                const isCompact = ev.kind === 'compact';
+                const isAlloc = ev.kind === 'alloc';
+                F.spikes.push({
+                    i: ev.i, t0: now,
+                    life: isCompact ? 1.2 : (isAlloc ? 0.75 + Math.min(4, ev.order) * 0.12 : 0.55),
+                    h: isCompact ? 34 : (isAlloc ? 14 + Math.min(5, ev.order) * 6 : 10 + Math.min(4, ev.order) * 4),
+                    rgb: isCompact ? null : (isAlloc ? [126, 212, 255] : [104, 194, 174]),
+                    tone: isCompact ? 'amber' : null,
+                    lift: isAlloc ? 0.35 : 0.15,
+                    comm: ev.comm, realPfn: true
+                });
+            }
+        }
         this.spawnSpikes(F, dt);
 
         // The plane's edge, then the dashes by kind.
@@ -1808,11 +1843,13 @@ class MemorySubsystemVisualization {
         ctx.strokeStyle = 'rgba(140, 168, 210, 0.12)';
         ctx.lineWidth = 1;
         ctx.stroke();
-        const hk = this.hover && this.hover.kind === 'fkind' ? this.hover.id : null;
+        const hk = this.hover && this.hover.kind === 'fkind' ? this.hover.id : (this.hover && this.hover.kind === 'fslab' ? 'slab' : null);
         M.FIELD_KINDS.forEach((kd, k) => {
             let a = kd.a;
             let lift = 0;
-            if (hk && hk !== 'dirty') {
+            if (hk === 'slab') {
+                if (kd.group === 'slab') { a = 1; lift = 0.35; } else a *= 0.2;
+            } else if (hk && hk !== 'dirty') {
                 if (kd.id === hk) { a = 1; lift = 0.35; } else a *= 0.18;
             } else if (hk === 'dirty') a *= 0.3;
             M.FIELD_FOG.forEach((fog, b) => {
@@ -1847,8 +1884,11 @@ class MemorySubsystemVisualization {
             ctx.moveTo(sx, R.yT);
             ctx.lineTo(sx, R.yT - len);
             const kd = M.FIELD_KINDS[F.shown[s.i]] || M.FIELD_KINDS[M.FK.anon_a];
-            ctx.strokeStyle = s.tone ? M.rgba(s.tone, (1 - age) ** 1.2) : M.rgbOf(kd.rgb, (1 - age) ** 1.2, s.lift);
-            ctx.lineWidth = s.h > 24 ? 1.6 : 1.2;
+            const hProc = this.hover && this.hover.kind === 'fproc' ? this.hover.p.comm : null;
+            const dim = hProc && s.comm !== hProc ? 0.2 : 1;
+            const alpha = ((1 - age) ** 1.2) * dim;
+            ctx.strokeStyle = s.tone ? M.rgba(s.tone, alpha) : M.rgbOf(s.rgb || kd.rgb, alpha, s.lift);
+            ctx.lineWidth = (hProc && s.comm === hProc) ? 2 : (s.h > 24 ? 1.6 : 1.2);
             ctx.stroke();
         });
 
@@ -1981,8 +2021,11 @@ class MemorySubsystemVisualization {
         const zs = F.zones.filter((z) => z && z.buddy.length);
         const orders = Math.max(0, ...zs.map((z) => z.buddy.length));
         const rateRows = M.FIELD_RATES.length;
-        const room = P.y + P.h - y - (48 + rateRows * 16) - zs.length * 18;
-        const bh = Math.max(7, Math.min(11, Math.floor(room / Math.max(1, zs.length * orders))));
+        const slabCaches = this.slabInfo && Array.isArray(this.slabInfo.caches) ? this.slabInfo.caches : [];
+        const ebpfProcs = this.memEvents && Array.isArray(this.memEvents.procs) ? this.memEvents.procs : [];
+        const extraNeed = (slabCaches.length ? 96 : 0) + (ebpfProcs.length ? 84 : 0);
+        const room = P.y + P.h - y - (48 + rateRows * 16 + extraNeed) - zs.length * 18;
+        const bh = Math.max(6, Math.min(10, Math.floor(room / Math.max(1, zs.length * orders))));
         const maxPages = Math.max(1, ...zs.flatMap((z) => z.buddy.map((n, o) => n * 2 ** o)));
         const barX = x + 40;
         const barW = P.w - 40 - 52;
@@ -2045,14 +2088,63 @@ class MemorySubsystemVisualization {
             this.label(ctx, rd.count ? M.fmtRate(now) : M.fmtKiB(now), R, y, rd.tone ? M.rgba('amber', 0.95) : '#c9dde6', 'end', 10);
             hits.push({ rect: { x: x - 4, y: y - 12, w: P.w + 8, h: 16 }, kind: 'frate', rd, noOutline: true });
         });
-        y += 22;
-        const q = this.spikeQ || {};
-        ctx.fillStyle = M.rgba('anon', 0.95, 0.55);
-        ctx.fillRect(x + 2, y - 10, 1, 10);
-        this.label(ctx, `spike: ${(q.fault || 1) > 1 ? `${q.fault} page faults` : 'a page fault'}`, x + 10, y, '#7f95a2', 'start', 9);
-        ctx.fillStyle = M.rgba('amber', 0.95);
-        ctx.fillRect(x + P.w * 0.56, y - 10, 1, 10);
-        this.label(ctx, `${(q.refault || 1) > 1 ? `${q.refault} refaults` : 'a refault'}`, x + P.w * 0.56 + 8, y, '#7f95a2', 'start', 9);
+        y += 20;
+        if (this.memEvents) {
+            ctx.fillStyle = M.rgbOf([126, 212, 255], 0.95, 0.35);
+            ctx.fillRect(x + 2, y - 10, 1.5, 10);
+            this.label(ctx, 'spike: real PFN (kmem alloc/free)', x + 10, y, '#7f95a2', 'start', 9);
+            ctx.fillStyle = M.rgba('amber', 0.95);
+            ctx.fillRect(x + P.w * 0.68, y - 10, 1.5, 10);
+            this.label(ctx, 'compact/refault', x + P.w * 0.68 + 8, y, '#7f95a2', 'start', 9);
+        } else {
+            const q = this.spikeQ || {};
+            ctx.fillStyle = M.rgba('anon', 0.95, 0.55);
+            ctx.fillRect(x + 2, y - 10, 1, 10);
+            this.label(ctx, `spike: ${(q.fault || 1) > 1 ? `${q.fault} page faults` : 'a page fault'}`, x + 10, y, '#7f95a2', 'start', 9);
+            ctx.fillStyle = M.rgba('amber', 0.95);
+            ctx.fillRect(x + P.w * 0.56, y - 10, 1, 10);
+            this.label(ctx, `${(q.refault || 1) > 1 ? `${q.refault} refaults` : 'a refault'}`, x + P.w * 0.56 + 8, y, '#7f95a2', 'start', 9);
+        }
+
+        // Top SLUB caches from /proc/slabinfo.
+        const maxSlab = Math.min(slabCaches.length, Math.max(0, Math.floor((P.y + P.h - y - (ebpfProcs.length ? 92 : 24) - 22) / 14)));
+        if (maxSlab > 0) {
+            y += 22;
+            const totMb = ((this.slabInfo.totals?.reserved_bytes || 0) / (1024 * 1024));
+            this.label(ctx, 'top slab caches · /proc/slabinfo', x, y, '#7f95a2', 'start', 10);
+            this.label(ctx, M.fmtMiB(totMb), R, y, '#5f7684', 'end', 9);
+            const maxRes = Math.max(1, slabCaches[0].reserved_bytes || 1);
+            const sBarX = x + 132;
+            const sBarW = Math.max(30, P.w - 132 - 58);
+            slabCaches.slice(0, maxSlab).forEach((c) => {
+                y += 14;
+                const hot = this.hover && this.hover.kind === 'fslab' && this.hover.c.name === c.name;
+                this.label(ctx, String(c.name || '?').slice(0, 18), x, y, hot ? '#e2edf3' : '#9fb4c0', 'start', 9);
+                const bw = Math.max(2, (sBarW * (c.reserved_bytes || 0)) / maxRes);
+                ctx.fillStyle = M.rgbOf([124, 102, 178], 0.45);
+                ctx.fillRect(sBarX, y - 6, bw, 3);
+                ctx.fillStyle = M.rgbOf([184, 146, 240], 0.95);
+                ctx.fillRect(sBarX, y - 6, bw * Math.max(0, Math.min(1, Number(c.occupancy) || 0)), 3);
+                this.label(ctx, M.fmtMiB((c.reserved_bytes || 0) / (1024 * 1024)), R, y, hot ? '#e2edf3' : '#c9dde6', 'end', 9);
+                hits.push({ rect: { x: x - 4, y: y - 11, w: P.w + 8, h: 14 }, kind: 'fslab', c, noOutline: true });
+            });
+        }
+
+        // Top allocating processes from eBPF kmem:mm_page_alloc/free.
+        const maxProc = Math.min(ebpfProcs.length, Math.max(0, Math.floor((P.y + P.h - y - 28) / 14)));
+        if (maxProc > 0) {
+            y += 22;
+            const r = this.memEvents.rates || {};
+            this.label(ctx, 'live allocator · eBPF kmem', x, y, '#7f95a2', 'start', 10);
+            this.label(ctx, `+${M.fmtRate(r.alloc_pages || 0)} pg`, R, y, M.rgbOf([126, 212, 255], 0.9), 'end', 9);
+            ebpfProcs.slice(0, maxProc).forEach((p) => {
+                y += 14;
+                const hot = this.hover && this.hover.kind === 'fproc' && this.hover.p.comm === p.comm;
+                this.label(ctx, String(p.comm || '?').slice(0, 16), x, y, hot ? '#e2edf3' : '#9fb4c0', 'start', 9);
+                this.label(ctx, `+${M.fmtRate(p.alloc_pages || 0)}  -${M.fmtRate(p.free_pages || 0)}`, R, y, hot ? '#e2edf3' : '#c9dde6', 'end', 9);
+                hits.push({ rect: { x: x - 4, y: y - 11, w: P.w + 8, h: 14 }, kind: 'fproc', p, noOutline: true });
+            });
+        }
     }
 
     fieldTooltip(hit) {
@@ -2112,6 +2204,26 @@ class MemorySubsystemVisualization {
             if (hit.rd.id === 'refault') out.push(`each amber spike is ${(this.spikeQ || {}).refault || 1}`);
             if (hit.rd.id === 'steal') out.push(`${F.lastFlips || 0} dashes changed kind at the last poll`);
             return out;
+        }
+        if (hit.kind === 'fslab') {
+            const c = hit.c;
+            const res = M.fmtMiB((c.reserved_bytes || 0) / (1024 * 1024));
+            const act = M.fmtMiB((c.active_bytes || 0) / (1024 * 1024));
+            const occ = `${Math.round((Number(c.occupancy) || 0) * 100)}%`;
+            return [
+                `${c.name} · ${res} reserved (${act} active, ${occ})`,
+                `${c.active_objs} / ${c.num_objs} objects · ${c.object_size} B each · ${c.pages_per_slab} pg/slab`,
+                '/proc/slabinfo · hover highlights slab dashes on the field'
+            ];
+        }
+        if (hit.kind === 'fproc') {
+            const p = hit.p;
+            const maxOrd = p.max_order > 0 ? ` · max order ${p.max_order} (${M.fmtSize((1 << p.max_order) * F.pageKiB)})` : '';
+            return [
+                `${p.comm} · +${M.fmtRate(p.alloc_pages || 0)} / -${M.fmtRate(p.free_pages || 0)} pages/s`,
+                `${M.fmtRate(p.alloc_ev || 0)} alloc calls/s${maxOrd}`,
+                'kmem:mm_page_alloc, kmem:mm_page_free (eBPF) · spikes placed at real PFNs'
+            ];
         }
         return [];
     }

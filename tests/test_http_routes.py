@@ -226,6 +226,7 @@ def test_syscalls_snapshot_is_nonblocking_and_cached(monkeypatch):
     monkeypatch.setattr(kernel_handlers, "_syscall_payload_cache", None)
     monkeypatch.setattr(kernel_handlers, "_syscall_payload_expires_at", 0.0)
     monkeypatch.setattr(kernel_handlers._telemetry, "get_syscall_sample", sample)
+    monkeypatch.setattr(kernel_handlers._telemetry, "get_parked_by_process", lambda: {"7": {"read": 1}})
     monkeypatch.setattr(kernel_handlers.psutil, "cpu_percent", cpu_percent)
     monkeypatch.setattr(
         kernel_handlers.psutil,
@@ -244,6 +245,7 @@ def test_syscalls_snapshot_is_nonblocking_and_cached(monkeypatch):
     assert first is second
     assert calls == {"sample": 1, "cpu_intervals": [None]}
     assert first["sample"]["scope"] == "machine"
+    assert first["parked"] == {"7": {"read": 1}}
 
 
 def test_metrics_endpoint_available(client):

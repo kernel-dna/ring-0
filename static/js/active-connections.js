@@ -109,7 +109,7 @@ class ActiveConnectionsManager {
             // Main connection text
             row.append('text')
                 .attr('x', 308) // Adjusted for new position
-                .attr('y', startY + 15 + i * 30)
+                .attr('y', startY + 12 + i * 30)
                 .text(displayText)
                 .attr('class', 'socket-text connection-text')
                 .attr('font-size', '11px');
@@ -117,7 +117,7 @@ class ActiveConnectionsManager {
             // Connection details (type and state)
             row.append('text')
                 .attr('x', 308) // Adjusted for new position
-                .attr('y', startY + 23 + i * 30)
+                .attr('y', startY + 22 + i * 30)
                 .text(detailsText)
                 .attr('class', 'connection-details')
                 .attr('font-size', '9px')

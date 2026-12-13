@@ -451,6 +451,7 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
         // Empty slot → muted "unused" placeholder so the ring reads as complete.
         if (!ns) {
             shellGroup.append('path')
+                .attr('class', 'namespace-sector-empty')
                 .attr('d', dPath)
                 .attr('transform', `translate(${centerX}, ${centerY})`)
                 .attr('fill', 'rgba(90, 92, 98, 0.03)')

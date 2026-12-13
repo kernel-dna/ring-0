@@ -68,6 +68,7 @@ class NginxFilesManager {
         const span = (railRight - railLeft) - margin * 2;
         const maxActivity = Math.max(...files.map(f => Number(f.activity) || 1), 1);
         const labelCount = Math.min(5, files.length);
+        const labelRows = [[], []];
 
         files.forEach((file, index) => {
             const t = files.length <= 1 ? 0 : index / (files.length - 1);
@@ -100,29 +101,9 @@ class NginxFilesManager {
 
             // Label the top files (path tail + owning process) below the rail.
             if (index < labelCount) {
-                const labelY = surfaceY + 14 + (index % 2) * 11;
-                fileGroup.append('text')
-                    .attr('class', 'file-label')
-                    .attr('x', x)
-                    .attr('y', labelY)
-                    .attr('text-anchor', 'middle')
-                    .style('font-family', 'Share Tech Mono, monospace')
-                    .style('font-size', '7.5px')
-                    .style('letter-spacing', '0.4px')
-                    .style('fill', 'rgba(48, 48, 48, 0.78)')
-                    .text(this.getShortFileName(file.path));
-
-                if (file.process) {
-                    fileGroup.append('text')
-                        .attr('class', 'file-label')
-                        .attr('x', x)
-                        .attr('y', labelY + 8)
-                        .attr('text-anchor', 'middle')
-                        .style('font-family', 'Share Tech Mono, monospace')
-                        .style('font-size', '6.5px')
-                        .style('fill', color)
-                        .text(`${file.process}${file.process_count > 1 ? ' ×' + file.process_count : ''}`);
-                }
+                this.labelOnRail(fileGroup, x, surfaceY, labelRows,
+                    this.getShortFileName(file.path), 'rgba(48, 48, 48, 0.78)',
+                    file.process ? `${file.process}${file.process_count > 1 ? ' ×' + file.process_count : ''}` : '', color);
             }
 
             fileGroup
@@ -137,6 +118,41 @@ class NginxFilesManager {
         } else if (this.highlightedPid !== null && this.highlightedPid !== undefined) {
             this.applyProcessHighlight();
         }
+    }
+
+    // Two rows of labels under the rail, each a name over a smaller second line.
+    // A label takes the first row where it clears the ones already there; with
+    // no room in either it stays unlabelled and the tooltip still names it.
+    labelOnRail(group, x, surfaceY, rows, name, nameFill, sub, subFill) {
+        const texts = [group.append('text')
+            .attr('class', 'file-label')
+            .attr('x', x)
+            .attr('text-anchor', 'middle')
+            .style('font-family', 'Share Tech Mono, monospace')
+            .style('font-size', '7.5px')
+            .style('letter-spacing', '0.4px')
+            .style('fill', nameFill)
+            .text(name)];
+        if (sub) {
+            texts.push(group.append('text')
+                .attr('class', 'file-label')
+                .attr('x', x)
+                .attr('text-anchor', 'middle')
+                .style('font-family', 'Share Tech Mono, monospace')
+                .style('font-size', '6.5px')
+                .style('fill', subFill)
+                .text(sub));
+        }
+        const half = Math.max(...texts.map((t) => t.node().getComputedTextLength())) / 2 + 3;
+        const row = rows.findIndex((spans) => spans.every(([a, b]) => x + half <= a || x - half >= b));
+        if (row < 0) {
+            texts.forEach((t) => t.remove());
+            return;
+        }
+        rows[row].push([x - half, x + half]);
+        const y = surfaceY + 14 + row * 18;
+        texts[0].attr('y', y);
+        if (texts[1]) texts[1].attr('y', y + 8);
     }
 
     // Frontend mirror of the backend file-type classifier.
@@ -246,6 +262,7 @@ class NginxFilesManager {
 
         const list = files.slice(0, 22);
         const labelCount = Math.min(8, list.length);
+        const labelRows = [[], []];
 
         list.forEach((file, i) => {
             const t = list.length <= 1 ? 0.5 : i / (list.length - 1);
@@ -269,27 +286,9 @@ class NginxFilesManager {
             this.appendFileNode(group, x, surfaceY, color, 3.6, i < labelCount);
 
             if (i < labelCount) {
-                const labelY = surfaceY + 14 + (i % 2) * 11;
-                group.append('text')
-                    .attr('class', 'file-label')
-                    .attr('x', x).attr('y', labelY)
-                    .attr('text-anchor', 'middle')
-                    .style('font-family', 'Share Tech Mono, monospace')
-                    .style('font-size', '7.5px')
-                    .style('letter-spacing', '0.4px')
-                    .style('fill', 'rgba(48, 48, 48, 0.82)')
-                    .text(this.getShortFileName(file.path));
-
-                if (file.fd !== undefined && file.fd !== null) {
-                    group.append('text')
-                        .attr('class', 'file-label')
-                        .attr('x', x).attr('y', labelY + 8)
-                        .attr('text-anchor', 'middle')
-                        .style('font-family', 'Share Tech Mono, monospace')
-                        .style('font-size', '6.5px')
-                        .style('fill', color)
-                        .text(`fd ${file.fd}`);
-                }
+                this.labelOnRail(group, x, surfaceY, labelRows,
+                    this.getShortFileName(file.path), 'rgba(48, 48, 48, 0.82)',
+                    file.fd !== undefined && file.fd !== null ? `fd ${file.fd}` : '', color);
             }
 
             group

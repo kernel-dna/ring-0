@@ -19,6 +19,7 @@ _MAX_WAITERS_PER_SYSCALL = 12
 # machine instead and leaves the result here; see the unit file
 # deploy/kernel-ai-syscall-snapshot.service.
 _SYSCALLS_SNAPSHOT = os.environ.get("SYSCALLS_OUT", "/run/kernel-ai/syscalls.json")
+_TASKS_SNAPSHOT = os.environ.get("TASKS_OUT", "/run/kernel-ai/tasks.json")
 _SNAPSHOT_MAX_AGE = 6.0
 
 
@@ -150,6 +151,35 @@ def read_snapshot():
         return None
     data["age"] = round(age, 2)
     return data
+
+
+def read_parked_by_process(path=None, max_age_s=_SNAPSHOT_MAX_AGE):
+    """How many threads of each process are parked in each call, by pid.
+
+    Read from the collector's per-thread index, which is written in the same
+    pass as the panel's rows. The index also holds futex words and descriptor
+    targets; only call names and counts leave here.
+    """
+    try:
+        with open(path or _TASKS_SNAPSHOT, "r", encoding="utf-8", errors="replace") as fh:
+            data = json.load(fh)
+        if time.time() - float(data.get("ts")) > max_age_s:
+            return {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+    tasks = data.get("tasks")
+    if not isinstance(tasks, dict):
+        return {}
+    parked = {}
+    for task in tasks.values():
+        if not isinstance(task, dict):
+            continue
+        pid, name = task.get("pid"), task.get("name")
+        if not isinstance(pid, int) or pid <= 0 or not isinstance(name, str) or not name:
+            continue
+        calls = parked.setdefault(str(pid), {})
+        calls[name] = calls.get(name, 0) + 1
+    return parked
 
 
 def get_syscall_sample(syscall_names, map_syscall_to_subsystem_fn, kernel_dna_max_procs, fallback_mock_calls_fn):
