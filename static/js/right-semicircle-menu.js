@@ -13,9 +13,68 @@ class RightSemicircleMenuManager {
             { id: 'security', icon: '/static/images/security-module.svg', label: 'Security' },
             { id: 'kernel', icon: '/static/images/linux-kernel.svg', label: 'Kernel DNA' }
         ];
+        // What the bar under a label reads, from polls the page already makes,
+        // so each number matches the one shown for it elsewhere on the page:
+        // the subsystem bars on the left and the interrupts card. Rates have no
+        // top, so theirs run on a log scale from lo to hi. The pages this page
+        // has no reading for get no bar rather than an empty one.
+        const sub = (key, field) => (d) => (d[key] ? d[key][field] : null);
+        this.meters = {
+            memory: { kind: 'subsystems', read: sub('memory_management', 'value'), unit: 'pct' },
+            processes: { kind: 'subsystems', read: sub('process_scheduler', 'value'), unit: 'pct' },
+            files: { kind: 'subsystems', read: sub('file_system', 'detail'), unit: 'bytes', lo: 1024, hi: 100 * 1024 * 1024 },
+            network: { kind: 'subsystems', read: sub('network_stack', 'value'), unit: 'bytes', lo: 1024, hi: 100 * 1024 * 1024 },
+            devices: { kind: 'execution', read: (d) => (d.irq_stack && d.irq_stack.summary ? d.irq_stack.summary.hard_total_per_sec : null), unit: 'rate', lo: 10, hi: 100000 },
+        };
+        this.meterValues = {};
+        window.addEventListener('kernel-telemetry', (event) => this.readMeters(event.detail));
         this.isVisible = false;
         this.hoveredItemId = null; // Track hovered item for simple enter/leave coloring
         this.isClickingOverlay = false; // Track if we're in the process of clicking overlay views
+    }
+
+    readMeters(detail) {
+        if (!detail || !detail.data) return;
+        let changed = false;
+        Object.entries(this.meters).forEach(([id, meter]) => {
+            if (meter.kind !== detail.kind) return;
+            // A rate still warming up comes as null: keep the last reading.
+            const raw = meter.read(detail.data);
+            const value = raw === null || raw === undefined ? NaN : Number(raw);
+            if (!Number.isFinite(value)) return;
+            this.meterValues[id] = value;
+            changed = true;
+        });
+        if (changed) this.showMeters();
+    }
+
+    meterShare(meter, value) {
+        if (meter.unit === 'pct') return Math.max(0, Math.min(1, value / 100));
+        if (!(value > meter.lo)) return 0;
+        return Math.min(1, Math.log10(value / meter.lo) / Math.log10(meter.hi / meter.lo));
+    }
+
+    meterText(meter, value) {
+        if (meter.unit === 'pct') return `${Math.round(value)}%`;
+        if (meter.unit === 'rate') return value < 999.5 ? `${Math.round(value)}/s` : `${(value / 1000).toFixed(value < 9999.5 ? 1 : 0)}k/s`;
+        // Seven characters at most: the value has to end before the circle.
+        if (value < 999.5) return `${Math.round(value)}B/s`;
+        if (value < 999.5 * 1024) return `${Math.round(value / 1024)}KB/s`;
+        const mib = value / (1024 * 1024);
+        return mib < 9.95 ? `${mib.toFixed(1)}MB/s` : `${Math.round(mib)}MB/s`;
+    }
+
+    showMeters() {
+        d3.selectAll('.right-menu-item-group').each((_, i, nodes) => {
+            const group = d3.select(nodes[i]);
+            const meter = this.meters[group.attr('data-item-id')];
+            const value = this.meterValues[group.attr('data-item-id')];
+            const track = group.select('.right-menu-meter-track');
+            if (!meter || track.empty() || value === undefined) return;
+            group.select('.right-menu-meter')
+                .attr('width', Number(track.attr('width')) * this.meterShare(meter, value));
+            group.select('.right-menu-meter-value').text(this.meterText(meter, value));
+        });
     }
 
     getRenderedSelectors() {
@@ -245,17 +304,16 @@ class RightSemicircleMenuManager {
             .style('stroke-linecap', 'round')
             .style('pointer-events', 'none');
 
-        // Create menu items
+        // Create menu items, in even steps down the arc rather than even
+        // angles: at the ends equal angles bunch the items, and a meter under
+        // a bar would touch the next one.
+        const itemDistance = menuRadius * 0.6;
+        const reachY = itemDistance * Math.sin(Math.PI * 0.35);
         this.menuItems.forEach((item, index) => {
-            const startAngle = Math.PI / 2 + Math.PI * 0.15;
-            const endAngle = 3 * Math.PI / 2 - Math.PI * 0.15;
-            const angle = startAngle + (index * (endAngle - startAngle) / (this.menuItems.length - 1));
-            
             const itemRadius = menuRadius * 0.06;
-            const itemDistance = menuRadius * 0.6;
-            
-            const itemX = menuX + Math.cos(angle) * itemDistance;
-            const itemY = menuY + Math.sin(angle) * itemDistance;
+            const dy = reachY * (1 - (2 * index) / (this.menuItems.length - 1));
+            const itemX = menuX - Math.sqrt(itemDistance * itemDistance - dy * dy);
+            const itemY = menuY + dy;
 
             const isOverlay = this.isOverlayItem(item.id);
             
@@ -486,6 +544,34 @@ class RightSemicircleMenuManager {
                 .style('pointer-events', 'none')
                 .text(item.label);
 
+            // Under the bar, from its rounded end: the subsystem's reading now.
+            const meter = this.meters[item.id];
+            if (meter) {
+                const meterX = lineEndX + borderRadius;
+                const meterY = lineY + lineHeight + 4;
+                const meterW = Math.round(adjustedLineWidth * 0.4);
+                itemGroup.append('rect')
+                    .attr('class', 'right-menu-meter-track')
+                    .attr('x', meterX).attr('y', meterY)
+                    .attr('width', meterW).attr('height', 3).attr('rx', 1.5)
+                    .style('fill', 'rgba(51, 51, 51, 0.18)')
+                    .style('pointer-events', 'none');
+                itemGroup.append('rect')
+                    .attr('class', 'right-menu-meter')
+                    .attr('x', meterX).attr('y', meterY)
+                    .attr('width', 0).attr('height', 3).attr('rx', 1.5)
+                    .style('fill', '#333')
+                    .style('pointer-events', 'none');
+                itemGroup.append('text')
+                    .attr('class', 'right-menu-meter-value')
+                    .attr('x', meterX + meterW + 5)
+                    .attr('y', meterY + 3.5)
+                    .style('font-family', 'Share Tech Mono, monospace')
+                    .style('font-size', '8px')
+                    .style('fill', 'rgba(43, 44, 48, 0.8)')
+                    .style('pointer-events', 'none');
+            }
+
             // Circle for menu item - with hover state
             // Draw circle AFTER the line so it appears on top (higher z-index in SVG)
             const circle = itemGroup.append('circle')
@@ -525,6 +611,7 @@ class RightSemicircleMenuManager {
                 .style('pointer-events', 'none');
         });
 
+        this.showMeters();
         this.isVisible = true;
         debugLog('Right semicircle menu rendered');
     }

@@ -70,6 +70,179 @@ let lastAnchors = null;
 let stationAngle = new Map();
 let vacatedAngles = [];
 
+// A bezel just inside the IPC band, ring 0, turns anticlockwise with the share
+// of CPU time spent in the kernel. If the kernel had every CPU to itself it
+// would turn once per BEZEL_FULL_TURN_MS. The comet on the bezel is as long as
+// that share of a full turn, so the reading survives a still frame and reduced
+// motion.
+const BEZEL_FULL_TURN_MS = 24000;
+const BEZEL_EASE_MS = 1500;
+const BEZEL_TICK_INK = 'rgba(40, 40, 40, 0.42)';
+const BEZEL_TICKS = 120;
+const COMET_SEGMENTS = 18;
+const BEZELS = [
+    { side: 'kernel', label: 'RING 0 \u00b7 KERNEL', glyph: '\u21ba', dir: -1, offset: -37, outward: false, ink: 'rgba(168, 104, 18, 0.95)' }
+];
+const bezelState = {
+    kernel: { share: 0, shown: 0, angle: 0 }
+};
+const reducedMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+let bezelViews = [];
+let bezelRaf = null;
+let bezelLastTs = 0;
+let cpuTimePrev = null;
+let cpuTimeSeen = false;
+
+function bezelTicks(cx, cy, r, outward, keep, length) {
+    let d = '';
+    for (let k = 0; k < BEZEL_TICKS; k++) {
+        if (!keep(k)) continue;
+        const a = (k / BEZEL_TICKS) * Math.PI * 2;
+        const r2 = outward ? r + length : r - length;
+        d += `M${(cx + Math.cos(a) * r).toFixed(2)},${(cy + Math.sin(a) * r).toFixed(2)}`
+            + `L${(cx + Math.cos(a) * r2).toFixed(2)},${(cy + Math.sin(a) * r2).toFixed(2)}`;
+    }
+    return d;
+}
+
+function paintBezels(group, cx, cy, ringR) {
+    bezelViews = [];
+    const layer = group.append('g')
+        .attr('class', 'ipc-orbit-rail ipc-bezels')
+        .style('pointer-events', 'none')
+        .style('display', cpuTimeSeen ? null : 'none');
+    const readoutX = cx + ringR + BEZELS[0].offset - 17;
+    BEZELS.forEach((bezel, idx) => {
+        const r = ringR + bezel.offset;
+        const out = bezel.outward ? 1 : -1;
+        const turn = layer.append('g').attr('class', `ipc-bezel ipc-bezel-${bezel.side}`);
+        turn.append('circle')
+            .attr('cx', cx).attr('cy', cy).attr('r', r)
+            .attr('fill', 'none').attr('stroke', BEZEL_TICK_INK).attr('stroke-width', 0.5);
+        [
+            [(k) => k % 5 !== 0, 2.5, 0.5],
+            [(k) => k % 5 === 0 && k % 30 !== 0, 5, 0.7],
+            [(k) => k % 30 === 0, 7.5, 1]
+        ].forEach(([keep, length, width]) => {
+            turn.append('path')
+                .attr('d', bezelTicks(cx, cy, r, bezel.outward, keep, length))
+                .attr('fill', 'none').attr('stroke', BEZEL_TICK_INK).attr('stroke-width', width);
+        });
+        // Only the leading quarter of the comet swells, so the rest stays thin
+        // and even and its end, marked by a tick, can be read off the scale.
+        const segments = [];
+        for (let k = 0; k < COMET_SEGMENTS; k++) {
+            const lead = Math.max(0, 1 - k / (COMET_SEGMENTS * 0.25));
+            segments.push(turn.append('path')
+                .attr('fill', 'none').attr('stroke', bezel.ink)
+                .attr('stroke-width', (1 + 1.4 * lead).toFixed(2))
+                .attr('opacity', (0.42 + 0.5 * lead).toFixed(3))
+                .node());
+        }
+        const tail = turn.append('line')
+            .attr('stroke', bezel.ink).attr('stroke-width', 1).attr('opacity', 0.75)
+            .node();
+        turn.append('line')
+            .attr('x1', cx).attr('y1', cy - r + out * 2.5)
+            .attr('x2', cx).attr('y2', cy - r - out * 10)
+            .attr('stroke', bezel.ink).attr('stroke-width', 1.6).attr('stroke-linecap', 'round');
+
+        const tip = r + out * 10;
+        const base = r + out * 15;
+        layer.append('path')
+            .attr('d', `M${cx + tip},${cy} L${cx + base},${cy - 3} L${cx + base},${cy + 3} Z`)
+            .attr('fill', bezel.ink);
+
+        const readout = layer.append('text')
+            .attr('x', readoutX)
+            .attr('y', cy - 1.5 + idx * 10)
+            .attr('text-anchor', 'end')
+            .style('font-family', 'Share Tech Mono, monospace')
+            .style('font-size', '7px')
+            .style('letter-spacing', '0.8px')
+            .style('fill', bezel.ink);
+        readout.append('tspan').text(`${bezel.label} `);
+        const value = readout.append('tspan').style('font-size', '8px').style('font-weight', 'bold');
+        readout.append('tspan').text(` ${bezel.glyph}`);
+        bezelViews.push({ bezel, cx, cy, r, turn: turn.node(), segments, tail, value: value.node(), drawn: -1 });
+    });
+    paintBezelReadouts();
+}
+
+function paintBezelReadouts() {
+    bezelViews.forEach((view) => {
+        view.value.textContent = `${Math.round(bezelState[view.bezel.side].share * 100)}%`;
+    });
+}
+
+function paintBezelView(view) {
+    const st = bezelState[view.bezel.side];
+    view.turn.setAttribute('transform', `rotate(${st.angle.toFixed(3)} ${view.cx} ${view.cy})`);
+    if (Math.abs(st.shown - view.drawn) < 0.001) return;
+    view.drawn = st.shown;
+    const head = -Math.PI / 2;
+    const span = Math.min(st.shown, 0.995) * Math.PI * 2;
+    view.segments.forEach((node, k) => {
+        const a0 = head - view.bezel.dir * span * (k / COMET_SEGMENTS);
+        const a1 = head - view.bezel.dir * span * ((k + 1) / COMET_SEGMENTS);
+        node.setAttribute('d', span > 0.004 ? buildChannelArc(view.cx, view.cy, a0, a1, view.r) : '');
+    });
+    const end = head - view.bezel.dir * span;
+    const reach = span > 0.004 ? 3.5 : 0;
+    view.tail.setAttribute('x1', (view.cx + Math.cos(end) * (view.r - reach)).toFixed(2));
+    view.tail.setAttribute('y1', (view.cy + Math.sin(end) * (view.r - reach)).toFixed(2));
+    view.tail.setAttribute('x2', (view.cx + Math.cos(end) * (view.r + reach)).toFixed(2));
+    view.tail.setAttribute('y2', (view.cy + Math.sin(end) * (view.r + reach)).toFixed(2));
+}
+
+function turnBezels(ts) {
+    bezelViews = bezelViews.filter((view) => view.turn.isConnected);
+    if (!bezelViews.length) {
+        bezelRaf = null;
+        return;
+    }
+    const dt = bezelLastTs ? Math.min(64, ts - bezelLastTs) : 0;
+    bezelLastTs = ts;
+    const ease = 1 - Math.exp(-dt / BEZEL_EASE_MS);
+    BEZELS.forEach((bezel) => {
+        const st = bezelState[bezel.side];
+        st.shown += (st.share - st.shown) * ease;
+        st.angle = (st.angle + bezel.dir * 360 * (st.shown / BEZEL_FULL_TURN_MS) * dt) % 360;
+    });
+    bezelViews.forEach(paintBezelView);
+    bezelRaf = requestAnimationFrame(turnBezels);
+}
+
+function startBezels() {
+    if (!cpuTimeSeen || !bezelViews.length) return;
+    if (reducedMotion && reducedMotion.matches) {
+        BEZELS.forEach((bezel) => { bezelState[bezel.side].shown = bezelState[bezel.side].share; });
+        bezelViews.forEach(paintBezelView);
+        return;
+    }
+    if (bezelRaf != null) return;
+    bezelLastTs = 0;
+    bezelRaf = requestAnimationFrame(turnBezels);
+}
+
+window.addEventListener('kernel-telemetry', (event) => {
+    const detail = event.detail || {};
+    const now = detail.kind === 'execution' && detail.data ? detail.data.cpu_time : null;
+    if (!now || !Number.isFinite(Number(now.total))) return;
+    const prev = cpuTimePrev;
+    cpuTimePrev = now;
+    const total = prev ? Number(now.total) - Number(prev.total) : 0;
+    if (!(total > 0)) return;
+    BEZELS.forEach(({ side }) => {
+        const share = (Number(now[side]) - Number(prev[side])) / total;
+        bezelState[side].share = Number.isFinite(share) ? Math.min(1, Math.max(0, share)) : 0;
+    });
+    cpuTimeSeen = true;
+    svg.selectAll('.ipc-bezels').style('display', null);
+    paintBezelReadouts();
+    startBezels();
+});
+
 function stopIpcOrbit() {
     if (pollTimer) {
         clearInterval(pollTimer);
@@ -178,6 +351,8 @@ function paintIpcOrbit(data, centerX, centerY, processAnchorsByName, live) {
                         .style('fill', channel.color)
                         .text(channel.label);
                 });
+                paintBezels(ringGroup, ringCx, ringCy, ringR);
+                startBezels();
             }
 
             ringGroup.select('.ipc-orbit-live').remove();

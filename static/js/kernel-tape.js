@@ -194,13 +194,22 @@
         });
     }
 
-    // The pill is only offered when there is nothing in its way: the tape itself
-    // is shut, no card holds the edge, and this is not the phone layout, where
-    // the tape is always on and has no toggle at all.
+    // On a desktop the toggle is the KERNEL tile of the hero's status card; the
+    // pill stands in wherever that card is not drawn. Either is only offered
+    // when there is nothing in its way: the tape itself is shut, no card holds
+    // the edge, and this is not the phone layout, where the tape is always on
+    // and has no toggle at all.
+    function pillOffered() {
+        return !onMobile() && !state.open && !state.pillHidden
+            && !document.body.classList.contains('kernel-atlas-poc-mode');
+    }
+
     function applyPill() {
+        const offered = pillOffered();
+        const dock = document.querySelector('.kernel-tape-dock');
+        if (dock) dock.classList.toggle('is-off', !offered);
         if (!el.toggle) return;
-        const show = !onMobile() && !state.open && !state.pillHidden;
-        el.toggle.style.display = show ? 'inline-flex' : 'none';
+        el.toggle.style.display = offered && !dock ? 'inline-flex' : 'none';
     }
 
     const el = {};
@@ -222,6 +231,12 @@
 .ktape-row.is-inspectable { cursor: pointer; }
 .ktape-row.is-inspectable:hover { background: rgba(226,163,62,0.07); }
 .ktape-glyph-dot { animation: ktape-blink 1.6s infinite; }
+.kernel-tape-dock { cursor: pointer; outline: none; }
+.kernel-tape-dock > rect { transition: fill 140ms ease, stroke 140ms ease; }
+.kernel-tape-dock:hover > rect, .kernel-tape-dock:focus-visible > rect { fill: rgba(6,8,10,0.94); stroke: rgba(103,190,224,0.6); }
+.kernel-tape-dock-dot { animation: ktape-blink 1.4s infinite; }
+.kernel-tape-dock.is-off { cursor: default; pointer-events: none; }
+.kernel-tape-dock.is-off .kernel-tape-dock-dot { animation: none; opacity: 0.35; }
 .ktape-btn:hover { color: ${D.text}; }
 #kernel-event-inspector { font-family: ${D.mono}; }
 .kei-section { margin-top: 14px; }
@@ -1929,6 +1944,13 @@
         setPillHidden(hidden) {
             state.pillHidden = !!hidden;
             applyPill();
+        },
+        // The status card is redrawn with the hero, tile and all.
+        refreshPill() {
+            applyPill();
+        },
+        openFromDock() {
+            if (pillOffered()) api.setOpen(true);
         },
         // How much of the right edge the open tape owns, so cards can berth
         // beside it instead of underneath it.

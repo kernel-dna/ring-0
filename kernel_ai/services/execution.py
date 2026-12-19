@@ -239,6 +239,23 @@ def build_kernel_anomaly_mutations() -> list[dict]:
     return mutations[:6]
 
 
+def _cpu_time(fields):
+    """Jiffies since boot in user mode, in the kernel and in all, summed over CPUs.
+
+    `fields` are the numbers of the /proc/stat cpu line: user nice system idle
+    iowait irq softirq steal guest guest_nice. Guest time is already counted
+    in user, so it stays out of the total.
+    """
+    if len(fields) < 8:
+        return None
+    user, nice, system, idle, iowait, irq, softirq, steal = fields[:8]
+    return {
+        "user": user + nice,
+        "kernel": system + irq + softirq,
+        "total": user + nice + system + idle + iowait + irq + softirq + steal,
+    }
+
+
 def get_execution_context_data(syscall_names, map_interrupt_to_subsystem_fn, exec_context_prev):
     """Collect execution context payload used by Ring-1 visualization."""
     if platform.system() != "Linux":
@@ -291,6 +308,7 @@ def get_execution_context_data(syscall_names, map_interrupt_to_subsystem_fn, exe
         pass
 
     cpu_state = "running"
+    cpu_time = None
     try:
         with open("/proc/stat", "r", encoding="utf-8", errors="ignore") as f:
             cpu_line = f.readline()
@@ -305,6 +323,7 @@ def get_execution_context_data(syscall_names, map_interrupt_to_subsystem_fn, exe
                             cpu_state = "idle"
                         elif idle_percent > 50:
                             cpu_state = "sleeping"
+                cpu_time = _cpu_time([int(p) for p in parts[1:]])
     except (IOError, ValueError, IndexError):
         pass
 
@@ -509,6 +528,9 @@ def get_execution_context_data(syscall_names, map_interrupt_to_subsystem_fn, exe
         "preempted": preempted,
         "preempted_pid": preempted_pid,
         "cpu_count": psutil.cpu_count(),
+        # Counters since boot, not rates: any worker's answer can be differenced
+        # against any other's, which a rate kept per worker could not.
+        "cpu_time": cpu_time,
         "timestamp": datetime.now().isoformat(),
     }
 
