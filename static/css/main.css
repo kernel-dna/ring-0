@@ -101,6 +101,13 @@ svg:not(.ns-world-process-focus) .process-line.strand-carried {
     stroke-opacity: 0;
 }
 
+/* Both run across the namespace cells and carry no handlers of their own; a
+   line that takes the pointer drops the cell it crosses, invisible or not. */
+.process-line,
+.connection-line {
+    pointer-events: none;
+}
+
 .process-name-layer .process-circle {
     fill: #222;
 }

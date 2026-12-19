@@ -60,12 +60,14 @@ function drawIsolationConceptLayer(centerX, centerY, width, height) {
     if (window.kernelContextMenu && ['matrix', 'dna', 'dna-timeline'].includes(window.kernelContextMenu.currentView)) {
         collapseNamespaceTree(false);
         clearNamespaceProcessFocus();
+        dropLiftLayer();
         return;
     }
 
     const renderToken = ++isolationRenderToken;
     clearNamespaceProcessFocus();
     d3.selectAll('.namespace-shell-layer, .cgroup-card-layer').remove();
+    dropLiftLayer();
     fetchIsolationContext().then((data) => {
         if (renderToken !== isolationRenderToken) return;
         if (!data) return;
@@ -201,39 +203,91 @@ function placeNamespaceTooltip(tip, event) {
 }
 
 // ---------------------------------------------------------------------------
-// Kernel cutaway. The namespace cell is a cover plate; on hover it breaks open
-// and an instrument sector extends out of the ring behind it.
+// Kernel cutaway. On hover the namespace cell comes forward out of its slot and
+// an instrument sector extends out of the ring behind it.
 //
 // Everything here is flat, orthographic hairline work, because that is the only
 // language on this page. An isometric solid would drag in a light source and a
-// horizon that exist nowhere else and would read as a foreign object.
+// horizon that exist nowhere else and would read as a foreign object. So the
+// cell comes forward by flat means only: it covers what lies under it, its
+// outline gets heavier, it grows a little and slides out along its bisector,
+// and the slot it left keeps a dashed phantom outline, the drafting mark for
+// another position of a moving part. Its halo is the central circle's, which
+// has no direction either.
 //
-// The opening cannot happen inside the ring: the process chips sit at r=150 and
-// are 49px across, so they occupy r=125..175 of a ring that spans 110..190 and
-// leave two 15px slivers. So the cover breaks, and the mechanism extends
-// outward into the clear annulus past r=190 — a drawer, not a lid. Removed
-// material is marked the drafting way, with a dashed phantom outline of the
-// cover plus a hatched band at the break.
-const CUT_COVER_T = 5;       // thickness shown at the break
-const CUT_COVER_BACK = 8;    // how far the cover edge retracts
+// The instrument cannot open inside the ring: the process chips sit at r=150
+// and are 49px across, so they occupy r=125..175 of a ring that spans 110..190
+// and leave two 15px slivers. It extends outward into the clear annulus past
+// r=190 instead, and the lifted cell overlaps its first few pixels.
 const CUT_APERTURE = 56;     // depth of the extended sector (190 -> 246)
-const CUT_AMBER = '176, 108, 22';
 
-function ensureCutawayDefs(ink) {
-    let defs = svg.select('defs.kernel-cutaway-defs');
-    if (!defs.empty()) return;
-    defs = svg.append('defs').attr('class', 'kernel-cutaway-defs');
-    const pattern = defs.append('pattern')
-        .attr('id', 'kernel-cut-hatch')
-        .attr('width', 5)
-        .attr('height', 5)
-        .attr('patternUnits', 'userSpaceOnUse')
-        .attr('patternTransform', 'rotate(45)');
-    pattern.append('line')
-        .attr('x1', 0).attr('y1', 0).attr('x2', 0).attr('y2', 5)
-        .attr('stroke', `rgba(${ink}, 0.55)`)
-        .attr('stroke-width', 1);
+// The lifted cell is drawn again on a layer above the whole scene: process
+// lines, curves and the chips' connection lines are all drawn after the shell,
+// so the shell itself could never come in front of them. The chip itself moves
+// onto the lifted plate and back, so it is one part with it: a copy swapped in
+// for it showed as a jump at the swap.
+const NS_LIFT_OUT = 7;           // travel along the bisector, px
+const NS_LIFT_SCALE = 1.06;
+const NS_LIFT_IN_MS = 220;
+const NS_LIFT_OUT_MS = 170;
+const NS_LIFT_PAPER = '242, 242, 239';
+
+const nsReducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// Live layers keep being appended to the svg while a cell is held forward, and
+// one that lands after the lift layer covers it. An overlay with a scrim owns
+// the top of the svg and buries every other layer, so the lift yields to it
+// rather than fight its keeper.
+let nsLiftKeeper = null;
+
+function keepLiftOnTop() {
+    const svgNode = svg.node();
+    if (nsLiftKeeper || !svgNode || typeof MutationObserver === 'undefined') return;
+    nsLiftKeeper = new MutationObserver(() => {
+        const layer = svgNode.querySelector(':scope > g.ns-lift-layer');
+        if (!layer || !layer.nextSibling || !layer.querySelector('.ns-lift.is-held')) return;
+        if (svgNode.querySelector('[class*="-scrim"]')) return;
+        svgNode.appendChild(layer);
+    });
+    nsLiftKeeper.observe(svgNode, { childList: true });
 }
+
+function nsLiftLayer() {
+    let layer = svg.select('g.ns-lift-layer');
+    if (layer.empty()) layer = svg.append('g').attr('class', 'ns-lift-layer').style('pointer-events', 'none');
+    if (layer.node().nextSibling) layer.raise();
+    keepLiftOnTop();
+    return layer;
+}
+
+// A chip goes back to the place it was taken from, in front of its own
+// connection line, so the scene's order is as drawn once the cell drops.
+function returnChip(node) {
+    const home = node && node.__nsLiftHome;
+    if (!home) return;
+    node.__nsLiftHome = null;
+    if (!home.parent.isConnected) { node.remove(); return; }
+    home.parent.insertBefore(node, home.next && home.next.parentNode === home.parent ? home.next : null);
+}
+
+function dropLiftLayer() {
+    svg.selectAll('g.ns-lift-layer .tag-icon').each(function () { returnChip(this); });
+    svg.selectAll('g.ns-lift-layer').remove();
+}
+
+// Chips are matched to cells by place, not by document order: a lifted chip
+// sits at the end of the svg, which shifts the order of all the others.
+function chipAt(x, y) {
+    let best = null;
+    let bestD = 4;
+    svg.selectAll('.tag-icon').each(function () {
+        const w = Number(this.getAttribute('width')) || 0;
+        const d = Math.hypot(Number(this.getAttribute('x')) + w / 2 - x, Number(this.getAttribute('y')) + w / 2 - y);
+        if (d < bestD) { best = this; bestD = d; }
+    });
+    return best;
+}
+const CUT_AMBER = '176, 108, 22';
 
 // Math.min/max propagate NaN, which reaches the SVG as a broken coordinate.
 const cutRatio = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.min(1, Number(v))) : 0);
@@ -249,7 +303,7 @@ function cutHex(g, cx, cy, r) {
     return g.append('polygon').attr('points', pts.join(' '));
 }
 
-// The instrument sector that extends past the ring once the cover breaks.
+// The instrument sector that extends past the ring once the cell comes forward.
 //
 // The fan is a density plot, not texture: each world contributes a lobe at its
 // own angle weighted by its process count, and the whole envelope scales with
@@ -358,6 +412,10 @@ function buildSectorAperture(g, ns, cx, cy, startAngle, endAngle, rIn, rOut, ink
 }
 
 function drawNamespaceShell(centerX, centerY, namespaces) {
+    dropLiftLayer();
+    // The chips lie over the cells' hover areas. The pointer has to reach the
+    // area under a chip, or the cell drops each time it crosses one.
+    svg.selectAll('.tag-icon').style('pointer-events', 'none');
     const shellGroup = svg.selectAll('.tag-icon').empty()
         ? svg.append('g').attr('class', 'namespace-shell-layer')
         : svg.insert('g', '.tag-icon').attr('class', 'namespace-shell-layer');
@@ -382,34 +440,80 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
 
     // The shell layer is rebuilt on every refresh but defs survive, so last
     // pass's clip paths have to go or they accumulate forever.
-    ensureCutawayDefs(INK);
     svg.selectAll('clipPath.ns-cut-clip').remove();
 
-    // Break the cover open and run the sector out. The cover edge retracts, the
-    // hatched break follows it, the phantom outline marks where material was,
-    // and the instrument resolves with an angular sweep.
+    // One frame of the lift, t from 0 (in the slot) to 1 (forward). Plate and
+    // chip share one transform, so the chip moves exactly as the plate does.
+    const liftFrame = (cell, t) => {
+        const k = 1 + (NS_LIFT_SCALE - 1) * t;
+        cell.lift.attr('transform',
+            `translate(${(cell.ux * NS_LIFT_OUT * t).toFixed(2)},${(cell.uy * NS_LIFT_OUT * t).toFixed(2)}) `
+            + `translate(${cell.px.toFixed(2)},${cell.py.toFixed(2)}) scale(${k.toFixed(4)}) `
+            + `translate(${(-cell.px).toFixed(2)},${(-cell.py).toFixed(2)})`);
+        cell.liftPlate
+            .attr('fill', `rgba(${NS_LIFT_PAPER}, ${(0.97 * t).toFixed(3)})`)
+            .attr('stroke', `rgba(${INK}, ${(0.74 * t).toFixed(3)})`)
+            .attr('stroke-width', (1.1 + 0.6 * t).toFixed(2))
+            .style('filter', `drop-shadow(0 0 ${(6 * t).toFixed(2)}px rgba(40, 48, 58, ${(0.28 * t).toFixed(3)}))`);
+    };
+
+    const setLift = (cell, open) => {
+        if (open && !cell.lift) {
+            cell.lift = nsLiftLayer().append('g').attr('class', 'ns-lift');
+            cell.liftPlate = cell.lift.append('path')
+                .attr('d', cell.dPath)
+                .attr('transform', `translate(${centerX}, ${centerY})`);
+            const chip = chipAt(cell.px, cell.py);
+            if (chip) {
+                chip.__nsLiftHome = { parent: chip.parentNode, next: chip.nextSibling };
+                cell.lift.node().appendChild(chip);
+                cell.liftedChip = chip;
+            }
+            cell.liftT = 0;
+            liftFrame(cell, 0);
+        }
+        if (!cell.lift) return;
+        cell.lift.classed('is-held', open);
+        if (open) nsLiftLayer();
+        const from = cell.liftT;
+        const to = open ? 1 : 0;
+        cell.lift.interrupt('lift').transition('lift')
+            .duration(nsReducedMotion() ? 0 : (open ? NS_LIFT_IN_MS : NS_LIFT_OUT_MS))
+            .ease(open ? d3.easeCubicOut : d3.easeCubicInOut)
+            .tween('lift', () => (u) => {
+                cell.liftT = from + (to - from) * u;
+                liftFrame(cell, cell.liftT);
+            })
+            .on('end', () => {
+                if (open) return;
+                returnChip(cell.liftedChip);
+                cell.liftedChip = null;
+                cell.lift.remove();
+                cell.lift = null;
+            });
+    };
+
+    // Bring the cell forward and run the sector out. The slot it leaves darkens
+    // and shows its phantom outline, and the instrument resolves with an
+    // angular sweep.
     const setCover = (cell, open) => {
         if (cell.open === open) return;
         cell.open = open;
-        const from = open ? ringOuter : ringOuter - CUT_COVER_BACK;
-        const to = open ? ringOuter - CUT_COVER_BACK : ringOuter;
-        const dur = open ? 180 : 160;
+        const still = nsReducedMotion();
+        const dur = still ? 0 : (open ? 180 : 160);
 
         cell.segment.transition('cutaway').duration(dur).ease(d3.easeCubicOut)
-            .attrTween('d', () => (t) => cell.arcFor(from + (to - from) * t))
-            .attr('fill', open ? `rgba(${INK}, 0.02)` : `rgba(${INK}, 0.07)`);
-        cell.edge.transition('cutaway').duration(dur).ease(d3.easeCubicOut)
-            .attrTween('d', () => (t) => cell.edgeFor(from + (to - from) * t))
-            .style('opacity', open ? 1 : 0);
+            .attr('fill', open ? `rgba(${INK}, 0.13)` : `rgba(${INK}, 0.07)`);
         cell.phantom.transition('cutaway').duration(dur)
             .style('opacity', open ? 1 : 0);
+        setLift(cell, open);
 
         // Elements carry their own sweep delay; closing drops straight out so
         // the sector never lingers once the pointer has gone.
         cell.mach.selectAll('[data-cut-delay]')
             .transition('cutaway')
-            .delay(function () { return open ? +this.getAttribute('data-cut-delay') : 0; })
-            .duration(open ? 200 : 120)
+            .delay(function () { return open && !still ? +this.getAttribute('data-cut-delay') : 0; })
+            .duration(still ? 0 : (open ? 200 : 120))
             .style('opacity', open ? 1 : 0);
         cell.mach.style('pointer-events', 'none');
     };
@@ -417,7 +521,6 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
     const restoreFocus = () => {
         cells.forEach(c => {
             c.segment.attr('opacity', 1);
-            c.halo.attr('opacity', 0);
             setCover(c, false);
         });
         clearNamespaceProcessFocus();
@@ -430,7 +533,6 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
         cells.forEach((c, j) => {
             const focused = j === idx;
             c.segment.attr('opacity', focused ? 1 : 0.55);
-            c.halo.attr('opacity', focused ? 1 : 0);
             setCover(c, focused);
         });
     };
@@ -467,16 +569,6 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
         const isolated = !!ns.isolated || Number(ns.unique_count || 0) > 1;
         const kind = NS_KIND[ns.id] || 'nsproxy';
 
-        // Soft focus halo behind the segment (hidden until hover).
-        const halo = shellGroup.append('path')
-            .attr('d', dPath)
-            .attr('transform', `translate(${centerX}, ${centerY})`)
-            .attr('fill', 'none')
-            .attr('stroke', `rgba(${INK}, 0.20)`)
-            .attr('stroke-width', 7)
-            .attr('opacity', 0)
-            .style('pointer-events', 'none');
-
         const mid = (startAngle + endAngle) / 2;
         const idx = cells.length;
 
@@ -493,8 +585,8 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
         );
         mach.selectAll('[data-cut-delay]').style('opacity', 0);
 
-        // Phantom outline: drafting shorthand for material that has been taken
-        // away. It sits under the cover and shows once the cover breaks.
+        // Phantom outline: drafting shorthand for another position of a moving
+        // part. It marks the slot once the cell has come forward out of it.
         const phantom = shellGroup.append('path')
             .attr('d', dPath)
             .attr('transform', `translate(${centerX}, ${centerY})`)
@@ -505,7 +597,7 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
             .style('opacity', 0)
             .style('pointer-events', 'none');
 
-        // --- the cover ----------------------------------------------------
+        // --- the cell ------------------------------------------------------
         const segment = shellGroup.append('path')
             .attr('d', dPath)
             .attr('transform', `translate(${centerX}, ${centerY})`)
@@ -514,31 +606,9 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
             .attr('stroke-width', 1.1)
             .style('pointer-events', 'none');
 
-        const arcFor = (outer) => d3.arc()
-            .innerRadius(ringInner)
-            .outerRadius(outer)
-            .startAngle(startAngle)
-            .endAngle(endAngle)
-            .cornerRadius(6)();
-        // Hatched band on the cover's retreating edge: the break face.
-        const edgeFor = (outer) => d3.arc()
-            .innerRadius(Math.max(ringInner, outer - CUT_COVER_T))
-            .outerRadius(outer)
-            .startAngle(startAngle)
-            .endAngle(endAngle)();
-
-        const edge = shellGroup.append('path')
-            .attr('d', edgeFor(ringOuter))
-            .attr('transform', `translate(${centerX}, ${centerY})`)
-            .attr('fill', 'url(#kernel-cut-hatch)')
-            .attr('stroke', `rgba(${INK}, 0.6)`)
-            .attr('stroke-width', 0.8)
-            .style('opacity', 0)
-            .style('pointer-events', 'none');
-
         // Hover must stay tied to the original sector footprint. The visible
-        // cover retracts on focus; binding events to it makes the pointer leave
-        // the path, close it, and immediately reopen it in a loop.
+        // cell moves on focus; binding events to it would let the pointer fall
+        // off its edge, drop it, and immediately lift it again in a loop.
         const hitArea = shellGroup.append('path')
             .attr('class', 'namespace-sector-hit')
             .attr('data-namespace', ns.id)
@@ -549,14 +619,22 @@ function drawNamespaceShell(centerX, centerY, namespaces) {
             .style('cursor', 'pointer')
             .style('pointer-events', 'all');
 
+        // The lift pivots on the chip's centre, which is also the cell's
+        // centre on its bisector, so plate and chip scale about one point.
+        const screenAngle = mid - Math.PI / 2;
+        const ux = Math.cos(screenAngle);
+        const uy = Math.sin(screenAngle);
         const cell = {
             segment,
-            halo,
             mach,
             phantom,
-            edge,
-            arcFor,
-            edgeFor,
+            dPath,
+            ux,
+            uy,
+            px: centerX + ux * 150,
+            py: centerY + uy * 150,
+            lift: null,
+            liftT: 0,
             open: false,
             nsId: ns.id,
         };

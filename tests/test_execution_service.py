@@ -10,6 +10,16 @@ def test_get_execution_context_data_non_linux(monkeypatch):
     assert out["preempted"] is False
 
 
+def test_cpu_time_splits_user_kernel_and_total():
+    # user nice system idle iowait irq softirq steal guest guest_nice
+    out = svc._cpu_time([100, 5, 40, 800, 20, 3, 7, 2, 50, 0])
+    assert out == {"user": 105, "kernel": 50, "total": 977}
+
+
+def test_cpu_time_needs_the_first_eight_fields():
+    assert svc._cpu_time([100, 5, 40, 800]) is None
+
+
 def test_get_kernel_dna_data_uses_callbacks():
     out = svc.get_kernel_dna_data(
         get_real_system_calls_fn=lambda: [{"name": "read", "count": 1}],

@@ -2300,12 +2300,13 @@ function drawPanels(width, height) {
     // The left frame is drawn by the syscall readout instead: its height has to
     // follow the number of waiting processes, which changes between polls.
 
-    // Right top status module, styled as a compact HUD window.
+    // Right top status module, styled as a compact HUD window. Its top and its
+    // margin to the edge are those of the parked-calls panel on the left.
     const panelWidth = 214;
     const panelHeight = 118;
-    const rightMargin = 20;
+    const rightMargin = 18;
     const panelX = width - panelWidth - rightMargin;
-    const panelY = 20;
+    const panelY = 30;
     svg.append("rect")
         .attr("x", panelX)
         .attr("y", panelY)
@@ -2343,10 +2344,15 @@ function drawPanels(width, height) {
     // Text in right panel - will be updated with real data
     const panelData = [
         {label: "Protection ring", value: "Ring 0"},
-        {label: "Kernel", value: "Active"},
+        {label: "Kernel", value: "Activity"},
         {label: "Processes", value: "Loading..."},
         {label: "Memory", value: "Loading..."}
     ];
+    const openKernelTape = () => {
+        if (window.KernelTape && typeof window.KernelTape.openFromDock === "function") {
+            window.KernelTape.openFromDock();
+        }
+    };
     
     panelData.forEach((item, i) => {
         const col = i % 2;
@@ -2372,7 +2378,8 @@ function drawPanels(width, height) {
             .attr("cx", boxX + 9)
             .attr("cy", boxY + 10)
             .attr("r", 2.2)
-            .attr("fill", i === 1 ? "#f1f1e8" : "rgba(24, 24, 24, 0.56)");
+            .attr("class", i === 1 ? "kernel-tape-dock-dot" : null)
+            .attr("fill", i === 1 ? "#67c8e0" : "rgba(24, 24, 24, 0.56)");
 
         textGroup.append("text")
             .attr("x", boxX + 16)
@@ -2383,7 +2390,7 @@ function drawPanels(width, height) {
             .attr("fill", i === 1 ? "#d8d8cf" : "rgba(40, 40, 40, 0.62)");
 
         textGroup.append("text")
-            .attr("x", boxX + boxW - 8)
+            .attr("x", boxX + boxW - (i === 1 ? 17 : 8))
             .attr("y", boxY + 24)
             .text(item.value)
             .attr("font-family", "Share Tech Mono, monospace")
@@ -2392,7 +2399,31 @@ function drawPanels(width, height) {
             .attr("id", `panel-value-${i}`)
             .attr("font-weight", "bold")
             .attr("text-anchor", "end");
+
+        // On a desktop the KERNEL tile is the toggle of the kernel activity tape.
+        if (i === 1) {
+            textGroup.append("path")
+                .attr("d", `M${boxX + boxW - 12},${boxY + 16.5} l3.5,3.5 l-3.5,3.5`)
+                .attr("fill", "none")
+                .attr("stroke", "#f1f1e8")
+                .attr("stroke-width", 1.2)
+                .attr("stroke-linecap", "round")
+                .attr("stroke-linejoin", "round");
+            textGroup.classed("kernel-tape-dock", true)
+                .attr("role", "button")
+                .attr("tabindex", 0)
+                .attr("aria-label", "Open kernel activity")
+                .on("click", openKernelTape)
+                .on("keydown", (event) => {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    openKernelTape();
+                });
+        }
     });
+    if (window.KernelTape && typeof window.KernelTape.refreshPill === "function") {
+        window.KernelTape.refreshPill();
+    }
     
     // Update panel with real data
     updatePanelData();
@@ -2712,6 +2743,7 @@ const LABEL_RANKS = [
     '.bezier-decor-layer > text',
     '.ipc-orbit-live > text',
     '.ipc-orbit-station',
+    '.ipc-orbit-rail',
     '.io-file-marker, .io-proc-file-marker',
 ];
 let labelDeclutterQueued = false;

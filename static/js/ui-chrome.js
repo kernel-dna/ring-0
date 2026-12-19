@@ -37,6 +37,9 @@ function updatePanelData() {
             // Update subsystems visualization if available
             if (data.subsystems) {
                 updateSubsystemsVisualization(data.subsystems);
+                if (typeof window.publishKernelTelemetry === 'function') {
+                    window.publishKernelTelemetry('subsystems', data.subsystems);
+                }
             }
         })
         .catch(error => {
