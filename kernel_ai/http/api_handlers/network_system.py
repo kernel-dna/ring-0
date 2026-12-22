@@ -6,6 +6,7 @@ from kernel_ai.collectors import proc_fs as _proc_fs
 from kernel_ai.http.common import api_json
 from kernel_ai.services import device_binding as _device_binding_service
 from kernel_ai.services import devices as _devices_service
+from kernel_ai.services import fs_structure as _fs_structure_service
 from kernel_ai.services import network as _network_service
 from kernel_ai.services import system_view as _system_view_service
 from kernel_ai.state import get_state_container
@@ -104,6 +105,16 @@ def ext4_anatomy():
 
 def ext4_journal():
     return api_json(_system_view_service.get_ext4_journal)
+
+
+def fs_structure():
+    return api_json(_fs_structure_service.get_fs_structure)
+
+
+def fs_group():
+    return api_json(
+        lambda: _fs_structure_service.get_fs_group(request.args.get("device"), request.args.get("group"))
+    )
 
 
 def hot_files():

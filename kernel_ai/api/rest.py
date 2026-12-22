@@ -49,6 +49,8 @@ _API_ROUTES = [
     ("/filesystem-blocks", "filesystem_blocks", h.filesystem_blocks, None),
     ("/ext4-anatomy", "ext4_anatomy", h.ext4_anatomy, None),
     ("/ext4-journal", "ext4_journal", h.ext4_journal, None),
+    ("/fs-structure", "fs_structure", h.fs_structure, None),
+    ("/fs-group", "fs_group", h.fs_group, None),
     ("/hot-files", "hot_files", h.hot_files, None),
     ("/path-walk", "path_walk", h.path_walk, None),
     ("/isolation-context", "isolation_context", h.isolation_context, None),
