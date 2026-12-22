@@ -92,6 +92,17 @@ def test_an_ended_life_is_found_by_its_key_and_its_pid_names_its_last(journal):
     assert [row["key"] for row in svc.ended(q="cron", now=NOW)["lives"]] == ["600:900"]
 
 
+def test_ended_since_lists_the_lives_ended_after_a_moment_with_how_they_travelled(journal):
+    spawned = _life("610:7", ended=NOW - 30, exe="ls")
+    spawned.update(via="vfork", counts={"exec": 1})
+    _journal(journal["dir"], _life("609:1", ended=NOW - 7200), _life("611:2", ended=NOW - 600), spawned)
+    journal["snapshot"]()
+    got = svc.ended_since(NOW - 3600, now=NOW)
+    assert [row["key"] for row in got] == ["610:7", "611:2"]
+    assert (got[0]["via"], got[0]["execs"], got[0]["ppid"]) == ("vfork", 1, 1)
+    assert (got[1]["via"], got[1]["execs"]) == (None, 0)
+
+
 def test_a_pid_that_now_runs_another_process_is_not_its_old_life(journal):
     _proc(journal["root"], running=[(600, 4000, "bash")])
     _journal(journal["dir"], _life("600:100", ended=NOW - 60))

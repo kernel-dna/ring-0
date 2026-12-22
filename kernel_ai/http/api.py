@@ -60,8 +60,10 @@ from kernel_ai.http.api_handlers.processes import (
     get_thread_wait,
     get_processes,
     get_processes_detailed,
+    process_metro,
     processes_realtime,
     scheduler_pelt,
+    task_struct_map,
 )
 from kernel_ai.http.api_handlers.security_logs import (
     crypto_aes_demo,
@@ -124,6 +126,7 @@ __all__ = [
     "nginx_files",
     "organism",
     "process_kernel_map",
+    "process_metro",
     "processes_realtime",
     "runqueue",
     "slabinfo",
@@ -133,6 +136,7 @@ __all__ = [
     "siem_alerts",
     "syscall_detail",
     "syscalls_realtime",
+    "task_struct_map",
     "traceroute_info",
     "wakeups",
 ]

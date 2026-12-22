@@ -49,12 +49,38 @@ PRIO_TO_WEIGHT = [
 # States we treat as "on the runqueue / competing for the CPU".
 RUNNABLE_STATES = {"R"}
 
+# A process is listed when any of its threads ran within this window. The page
+# differences two polls of the cumulative counters itself, so every gunicorn
+# worker serves the same numbers without keeping state between requests.
+RECENT_WINDOW_S = 60.0
+PROCS_MAX = 64
+# Full per-task fields are sent only for the processes the page asks for (the
+# one it inspects and the one it checks PELT against); a row needs only procs.
+TASKS_DEFAULT = 1
+TASKS_MAX = 8
+# Only a thread that ran this recently is checked for state R: a runnable
+# thread is either on a CPU or waits milliseconds for one.
+RUNNABLE_PROBE_S = 2.0
+# SCHED_FIFO, SCHED_RR, SCHED_DEADLINE. Their se.avg is the fair class's and is
+# not updated while they run under these policies (multipathd: util_avg 512,
+# util_sum 0 after 15k switches).
+RT_POLICIES = {1, 2, 6}
+
+try:
+    CLK_TCK = os.sysconf("SC_CLK_TCK")
+except (AttributeError, ValueError, OSError):
+    CLK_TCK = 100
+
 
 def _read_sched_file(pid):
     """Parse ``/proc/<pid>/sched`` ("key : value" lines) into a dict."""
+    return _read_sched_path(f"/proc/{pid}/sched")
+
+
+def _read_sched_path(path):
     out = {}
     try:
-        with open(f"/proc/{pid}/sched", "r", encoding="utf-8", errors="ignore") as fh:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
             for line in fh:
                 if ":" in line:
                     key, _, val = line.partition(":")
@@ -89,6 +115,17 @@ def _read_state(pid):
         return rest[0] if rest else "?"
     except (OSError, IndexError):
         return "?"
+
+
+def _read_cpu_ms(pid):
+    """Process CPU time (utime + stime of all threads, live and exited), ms."""
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="ignore") as fh:
+            data = fh.read()
+        rest = data[data.rfind(")") + 2:].split()
+        return (int(rest[11]) + int(rest[12])) * 1000.0 / CLK_TCK
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def _read_schedstat(pid):
@@ -181,9 +218,14 @@ def _build_task(pid, sd):
     }
 
 
-def collect_scheduler_pelt(top_n=14):
-    """Return real EEVDF/PELT telemetry for the busiest ``top_n`` tasks."""
-    prelim = []
+def _scan_threads():
+    """Every process with the sched record of each of its threads.
+
+    ``/proc/<pid>/sched`` is the thread-group leader alone. A leader that only
+    waits for its workers can be weeks stale while the workers run every
+    millisecond, so activity is read per thread.
+    """
+    procs = []
     try:
         entries = os.listdir("/proc")
     except OSError:
@@ -191,31 +233,114 @@ def collect_scheduler_pelt(top_n=14):
     for entry in entries:
         if not entry.isdigit():
             continue
-        pid = int(entry)
-        sd = _read_sched_file(pid)
-        if not sd:
+        try:
+            tids = os.listdir(f"/proc/{entry}/task")
+        except OSError:
             continue
-        prelim.append((pid, sd))
+        threads = []
+        for tid in tids:
+            if not tid.isdigit():
+                continue
+            sd = _read_sched_path(f"/proc/{entry}/task/{tid}/sched")
+            if sd:
+                threads.append((int(tid), sd))
+        if threads:
+            procs.append((int(entry), threads))
+    return procs
 
-    # Rank by recent activity so the view surfaces the tasks actually using the
-    # CPU: util_avg first, then load_avg, then raw context switches.
-    prelim.sort(
-        key=lambda it: (
-            _fnum(it[1], "se.avg.util_avg"),
-            _fnum(it[1], "se.avg.load_avg"),
-            _fnum(it[1], "nr_switches"),
-        ),
-        reverse=True,
+
+def _thread_state(pid, tid):
+    try:
+        with open(f"/proc/{pid}/task/{tid}/stat", "r", encoding="utf-8", errors="ignore") as fh:
+            data = fh.read()
+        rest = data[data.rfind(")") + 2:].split()
+        return rest[0] if rest else "?"
+    except (OSError, IndexError):
+        return "?"
+
+
+def _summarise_process(pid, threads, now_ms):
+    """One row per process; counters are cumulative, the page takes deltas.
+
+    PELT values come from the thread that ran last. A sleeping thread's
+    averages are not decayed until it wakes, so its age is sent with them.
+    """
+    _, freshest = max(threads, key=lambda it: _fnum(it[1], "se.exec_start"))
+    last_ran_s = max(0.0, (now_ms - _fnum(freshest, "se.exec_start")) / 1000.0)
+    runnable = any(
+        _thread_state(pid, t) in RUNNABLE_STATES
+        for t, sd in threads
+        if (now_ms - _fnum(sd, "se.exec_start")) / 1000.0 <= RUNNABLE_PROBE_S
     )
+    cpu_ms = _read_cpu_ms(pid)
+    prio = int(_fnum(freshest, "prio", 120))
+    row = {
+        "pid": pid,
+        "comm": _read_comm(pid),
+        "threads": len(threads),
+        "cpu_ms": round(cpu_ms) if cpu_ms is not None else None,
+        "nr_voluntary": int(sum(_fnum(sd, "nr_voluntary_switches") for _, sd in threads)),
+        "nr_involuntary": int(sum(_fnum(sd, "nr_involuntary_switches") for _, sd in threads)),
+        "runnable": runnable,
+        "last_ran_s": round(last_ran_s, 2),
+        "util_avg": round(_fnum(freshest, "se.avg.util_avg")),
+        "nice": max(-20, min(19, prio - 120)),
+    }
+    if int(_fnum(freshest, "policy", 0)) in RT_POLICIES:
+        row["rt"] = True
+    # The process reading /proc is always running at the moment it reads.
+    if pid == os.getpid():
+        row["self"] = True
+    return row
 
-    tasks = [_build_task(pid, sd) for pid, sd in prelim[:top_n]]
+
+def collect_scheduler_pelt(pids=None, default_tasks=TASKS_DEFAULT):
+    """Recent processes for the run lanes, and full EEVDF/PELT for ``pids``.
+
+    ``procs`` lists every process that ran within ``RECENT_WINDOW_S``. ``tasks``
+    carries the full per-task fields, taken from each process's freshest
+    thread, for the processes in ``pids``; with none it picks the busiest of
+    those running now.
+    """
+    scanned = _scan_threads()
+    now_ms = max(
+        (_fnum(sd, "se.exec_start") for _, threads in scanned for _, sd in threads),
+        default=0.0,
+    )
+    recent = []
+    for pid, threads in scanned:
+        newest = max(_fnum(sd, "se.exec_start") for _, sd in threads)
+        if newest > 0 and (now_ms - newest) / 1000.0 <= RECENT_WINDOW_S:
+            recent.append((pid, threads))
+    procs = [_summarise_process(pid, threads, now_ms) for pid, threads in recent]
+    procs.sort(key=lambda p: p["last_ran_s"])
+    procs = procs[:PROCS_MAX]
+
+    by_pid = dict(recent)
+    wanted = [p for p in dict.fromkeys(pids or []) if p in by_pid][:TASKS_MAX]
+    if not wanted:
+        ranked = sorted(procs, key=lambda p: (
+            p.get("self", False), p.get("rt", False), p["last_ran_s"] > 1.5, -p["util_avg"]))
+        wanted = [p["pid"] for p in ranked[:default_tasks]]
+
+    tasks = []
+    for pid in wanted:
+        tid, sd = max(by_pid[pid], key=lambda it: _fnum(it[1], "se.exec_start"))
+        task = _build_task(tid, sd)
+        task["tid"] = tid
+        task["pid"] = pid
+        task["thread_comm"] = task["comm"]
+        task["comm"] = _read_comm(pid)
+        task["last_ran_s"] = round(max(0.0, (now_ms - _fnum(sd, "se.exec_start")) / 1000.0), 3)
+        tasks.append(task)
 
     # Enrich with kernel-exact EEVDF fields from the sched_debug collector, when
     # available (eligibility E/N, kernel virtual deadline, and lag = V - vruntime).
+    # The collector lists threads, so the lookup is by thread id.
     snap = _read_sched_debug_snapshot()
     snap_tasks = snap.get("tasks") or {} if snap.get("available") else {}
     for t in tasks:
-        row = snap_tasks.get(str(t["pid"])) or snap_tasks.get(t["pid"])
+        row = snap_tasks.get(str(t["tid"])) or snap_tasks.get(t["tid"])
         if isinstance(row, dict):
             t["eligible"] = bool(row.get("eligible"))
             t["vlag_ms"] = row.get("vlag_ms")
@@ -231,7 +356,7 @@ def collect_scheduler_pelt(top_n=14):
     }
 
     # EEVDF (6.6+) exposes se.slice; older kernels run CFS without it.
-    scheduler = "EEVDF" if any("se.slice" in sd for _, sd in prelim[:top_n]) else "CFS"
+    scheduler = "EEVDF" if any("se.slice" in sd for _, threads in recent for _, sd in threads[:1]) else "CFS"
 
     # Decay kernel y^0..y^(N-1): the weight each past 1ms period contributes to
     # the current average. ~96 periods spans ~3 half-lives.
@@ -243,7 +368,11 @@ def collect_scheduler_pelt(top_n=14):
         "scheduler": scheduler,
         "cpus": os.cpu_count() or 1,
         "loadavg": _loadavg(),
-        "task_count": len(prelim),
+        "task_count": len(scanned),
+        "thread_count": sum(len(threads) for _, threads in scanned),
+        "window_s": RECENT_WINDOW_S,
+        "recent_count": len(recent),
+        "clk_tck": CLK_TCK,
         "pelt": {
             "y": round(DECAY_Y, 7),
             "half_life_ms": HALF_LIFE_PERIODS,
@@ -253,5 +382,6 @@ def collect_scheduler_pelt(top_n=14):
             "kernel_weights": kernel_weights,
         },
         "eevdf": eevdf,
+        "procs": procs,
         "tasks": tasks,
     }

@@ -8,9 +8,11 @@ from kernel_ai.http.common import api_json
 from kernel_ai.services import life_follow as _life_follow_service
 from kernel_ai.services import process_inspect as _process_inspect_service
 from kernel_ai.services import process_life as _process_life_service
+from kernel_ai.services import process_metro as _process_metro_service
 from kernel_ai.services import process_timeline as _process_timeline_service
 from kernel_ai.services import processes as _processes_service
 from kernel_ai.services import scheduler_pelt as _scheduler_pelt_service
+from kernel_ai.services import task_struct_map as _task_struct_map_service
 from kernel_ai.services import memory as _memory_service
 from kernel_ai.services import threads as _threads_service
 from kernel_ai.services import waits as _waits_service
@@ -214,8 +216,34 @@ def processes_realtime():
     return api_json(_processes_service.collect_processes_realtime)
 
 
+def process_metro():
+    return api_json(_process_metro_service.describe)
+
+
+def task_struct_map():
+    return api_json(
+        lambda: _task_struct_map_service.describe(
+            pid=request.args.get("pid", type=int),
+            tid=request.args.get("tid", type=int),
+        ),
+        exception_statuses=[(ProcessLookupError, 404), (PermissionError, 403), (ValueError, 400)],
+    )
+
+
 def scheduler_pelt():
-    return api_json(_scheduler_pelt_service.collect_scheduler_pelt)
+    def _payload():
+        raw_pids = request.args.get("pids", "").strip()
+        pids = []
+        if raw_pids:
+            try:
+                pids = [int(value) for value in raw_pids.split(",") if value.strip()]
+            except ValueError as error:
+                raise ValueError("pids must be comma-separated integers") from error
+        if len(pids) > _scheduler_pelt_service.TASKS_MAX:
+            raise ValueError(f"at most {_scheduler_pelt_service.TASKS_MAX} pids may be requested")
+        return _scheduler_pelt_service.collect_scheduler_pelt(pids=pids)
+
+    return api_json(_payload, exception_statuses=[(ValueError, 400)])
 
 
 def get_proc_graph():
