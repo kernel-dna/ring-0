@@ -1295,7 +1295,7 @@ function renderProcessDossier() {
                 .attr('stroke', own ? DOSSIER.accent : DOSSIER.edge)
                 .attr('stroke-width', own ? 1 : 0.8)
                 .style('pointer-events', 'all')
-                .style('cursor', 'help')
+                .style('cursor', 'default')
                 .on('mouseenter', (event) => showNamespaceCellTooltip(event, ns))
                 .on('mousemove', (event) => {
                     d3.selectAll('.ns-fp-tooltip')
