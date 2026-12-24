@@ -28,6 +28,8 @@ from kernel_ai.http.api_handlers.network_system import (
     ext4_anatomy,
     ext4_journal,
     filesystem_blocks,
+    fs_group,
+    fs_structure,
     hot_files,
     isolation_context,
     flow_history,
@@ -58,8 +60,11 @@ from kernel_ai.http.api_handlers.processes import (
     get_thread_wait,
     get_processes,
     get_processes_detailed,
+    clone_map,
+    process_metro,
     processes_realtime,
     scheduler_pelt,
+    task_struct_map,
 )
 from kernel_ai.http.api_handlers.security_logs import (
     crypto_aes_demo,
@@ -71,6 +76,7 @@ from kernel_ai.http.api_handlers.genome import syscall_genome
 
 __all__ = [
     "active_connections",
+    "clone_map",
     "crypto_aes_demo",
     "crypto_realtime",
     "devices_realtime",
@@ -79,6 +85,8 @@ __all__ = [
     "flow_history",
     "ip_entry",
     "filesystem_blocks",
+    "fs_group",
+    "fs_structure",
     "hot_files",
     "path_walk",
     "get_execution_context",
@@ -120,6 +128,7 @@ __all__ = [
     "nginx_files",
     "organism",
     "process_kernel_map",
+    "process_metro",
     "processes_realtime",
     "runqueue",
     "slabinfo",
@@ -129,6 +138,7 @@ __all__ = [
     "siem_alerts",
     "syscall_detail",
     "syscalls_realtime",
+    "task_struct_map",
     "traceroute_info",
     "wakeups",
 ]

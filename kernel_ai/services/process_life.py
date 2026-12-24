@@ -69,6 +69,9 @@ def _summary(record):
         "end": end,
         "marks": len(record.get("marks") or []) + int(record.get("skipped") or 0),
         "mutations": int((record.get("counts") or {}).get("mutation") or 0),
+        "via": record.get("via"),
+        "execs": int((record.get("counts") or {}).get("exec") or 0),
+        "ppid": record.get("ppid"),
     }
 
 
@@ -133,6 +136,12 @@ def _ended(now):
         rows.extend((summary, path, offset) for summary, offset in reversed(_index(path, stat)))
     rows.sort(key=lambda row: row[0]["ended"] or 0, reverse=True)
     return rows
+
+
+def ended_since(since, now=None):
+    """Summaries of the lives that ended at ``since`` or later, the latest first."""
+    now = time.time() if now is None else now
+    return [row[0] for row in _ended(now) if (row[0]["ended"] or 0) >= since]
 
 
 def _record_at(path, offset):

@@ -907,7 +907,7 @@ function expandNamespaceTree(ns, meta, nsName, cx, cy, mid) {
             .attr('transform', `translate(${fromX}, ${fromY}) scale(0.1)`)
             .style('opacity', 0);
         if (title) {
-            g.style('cursor', 'help').append('title').text(title);
+            g.style('cursor', 'default').append('title').text(title);
         }
         if (chamfer) {
             g.append('path').attr('d', dossierCardPath(0, -9, w, 18, chamfer));

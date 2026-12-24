@@ -3313,7 +3313,7 @@ class CryptoSubsystemVisualization {
                 sg.cells.forEach((c) => {
                     const inV = op.input[c.idx] & 0xff;
                     const outV = window.AESRef.SBOX[inV] & 0xff;
-                    c.rect.style('cursor', 'help')
+                    c.rect.style('cursor', 'default')
                         .on('mouseenter', (event) => {
                             c.rect.style('stroke', '#ffffff').style('stroke-width', 1.4);
                             this.showTip([
@@ -6310,7 +6310,7 @@ class CryptoSubsystemVisualization {
 
             let yy = xorY + 22;
             this.drawSchemeArrow(parent, spineX, xorY + 10, spineX, yy - 11);
-            const s = parent.append('g').style('cursor', 'help')
+            const s = parent.append('g').style('cursor', 'default')
                 .on('mousemove', (ev) => { tip('SubBytes (S)', 'non-linear byte substitution · S-box'); this.positionHoverCard(ev); })
                 .on('mouseleave', () => { if (this.hoverCard) this.hoverCard.style.display = 'none'; });
             this.drawSchemeOp(s, spineX, yy, 'S', '#e6c15a');
@@ -6320,7 +6320,7 @@ class CryptoSubsystemVisualization {
 
             yy += 26;
             this.drawSchemeArrow(parent, spineX, yy - 15, spineX, yy - 11);
-            const p = parent.append('g').style('cursor', 'help')
+            const p = parent.append('g').style('cursor', 'default')
                 .on('mousemove', (ev) => { tip('ShiftRows (P)', 'row-wise rotation of the 4×4 state'); this.positionHoverCard(ev); })
                 .on('mouseleave', () => { if (this.hoverCard) this.hoverCard.style.display = 'none'; });
             this.drawSchemeOp(p, spineX, yy, 'P', '#8fdcff');
@@ -6331,7 +6331,7 @@ class CryptoSubsystemVisualization {
             if (showMix) {
                 yy += 26;
                 this.drawSchemeArrow(parent, spineX, yy - 15, spineX, yy - 11);
-                const m = parent.append('g').style('cursor', 'help')
+                const m = parent.append('g').style('cursor', 'default')
                     .on('mousemove', (ev) => { tip('MixColumns (M)', 'column diffusion in GF(2^8)'); this.positionHoverCard(ev); })
                     .on('mouseleave', () => { if (this.hoverCard) this.hoverCard.style.display = 'none'; });
                 this.drawSchemeOp(m, spineX, yy, 'M', '#96ffbe');
@@ -6655,7 +6655,7 @@ class CryptoSubsystemVisualization {
             ];
             ops.forEach((op, oi) => {
                 if (oi > 0) this.drawSchemeArrow(parent, spineX, yy - 12, spineX, yy - 8);
-                const node = parent.append('g').style('cursor', 'help')
+                const node = parent.append('g').style('cursor', 'default')
                     .on('mousemove', (ev) => { tip(op.name, op.tip); this.positionHoverCard(ev); })
                     .on('mouseleave', () => { if (this.hoverCard) this.hoverCard.style.display = 'none'; });
                 this.drawSchemeOp(node, spineX, yy, op.l, op.c, 12);
