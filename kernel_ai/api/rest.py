@@ -84,6 +84,7 @@ _API_ROUTES = [
     ("/processes-realtime", "processes_realtime", h.processes_realtime, None),
     ("/process-metro", "process_metro", h.process_metro, None),
     ("/task-struct", "task_struct_map", h.task_struct_map, None),
+    ("/clone-map", "clone_map", h.clone_map, None),
     ("/scheduler-pelt", "scheduler_pelt", h.scheduler_pelt, None),
     ("/runqueue", "runqueue", h.runqueue, None),
     ("/organism", "organism", h.organism, None),

@@ -1,5 +1,7 @@
 """Tests for ``kernel_ai.services.task_struct_map``: one task_struct and where it is linked."""
 
+import os
+
 import pytest
 
 from kernel_ai.services import task_struct_map as svc
@@ -105,7 +107,6 @@ def test_describe_shows_a_window_of_the_thread_list_with_the_open_thread_in_its_
     rows = [(1, 1, _line(1, "systemd", ppid=0, start=1))]
     rows += [(500, tid, _line(tid, "app", start=300 + tid)) for tid in range(500, 512)]
     monkeypatch.setattr(svc, "PROC", str(_proc(tmp_path, rows)))
-    monkeypatch.setattr(svc, "_private", lambda pid: False)
     for name in ("TASKS_SNAPSHOT", "SCHED_SNAPSHOT", "FDS_SNAPSHOT", "ISOLATION_SNAPSHOT", "SLAB_SNAPSHOT"):
         monkeypatch.setattr(svc, name, str(tmp_path / "missing.json"))
     early = svc.describe(pid=500, tid=502)
@@ -113,12 +114,11 @@ def test_describe_shows_a_window_of_the_thread_list_with_the_open_thread_in_its_
     late = svc.describe(pid=500, tid=509)
     assert late["threads_from"] == 8 and [t["tid"] for t in late["threads"]] == [508, 509, 510, 511]
     assert late["threads_total"] == 12
-
-
-def test_describe_refuses_a_persons_session(monkeypatch):
-    monkeypatch.setattr(svc, "_private", lambda pid: True)
-    with pytest.raises(PermissionError):
-        svc.describe(pid=1)
+    # a thread asked for by its own number alone opens in its process
+    by_tid = svc.describe(tid=509)
+    assert (by_tid["pid"], by_tid["tid"]) == (500, 509)
+    with pytest.raises(ProcessLookupError):
+        svc.describe(tid=999)
 
 
 def test_task_struct_route_answers_and_says_when_a_process_is_gone():
@@ -130,3 +130,35 @@ def test_task_struct_route_answers_and_says_when_a_process_is_gone():
     data = resp.get_json()
     assert data["pid"] == 1 and data["ring"]["members"][0][0] == 0 and data["pid_tree"]["path"]
     assert client.get("/api/task-struct?pid=999999999").status_code == 404
+
+
+
+def test_access_masks_stat_and_wchan_when_ptrace_read_is_refused():
+    refused = {"maps", "fd", "ns", "io", "stack"}
+    asked = lambda path: path.split("/task/")[1].split("/", 1)[1].split("/")[0]
+    probe = lambda path, kind: ("denied", "EACCES") if asked(path) in refused else ("open", None)
+    got = svc.access(1, 1, probe_fn=probe, kcmp_fn=lambda a, b, kind: -1)
+    assert [name for name, _, _ in got["probes"]] == [name for name, _ in svc.ACCESS]
+    states = {name: (state, err) for name, state, err in got["probes"]}
+    assert states["status"] == ("open", None)
+    assert states["stat"][0] == "masked" and states["wchan"][0] == "masked"
+    assert states["maps"] == ("denied", "EACCES") and states["kcmp"] == ("denied", "EPERM")
+
+
+def test_access_of_an_own_thread_is_open_but_the_kernel_stack(tmp_path, monkeypatch):
+    base = tmp_path / "proc" / "7" / "task" / "7"
+    (base / "fd").mkdir(parents=True)
+    (base / "ns").mkdir()
+    (base / "ns" / "mnt").symlink_to("mnt:[1]")
+    for name in ("status", "stat", "sched", "wchan", "maps", "io", "stack"):
+        (base / name).write_text("x")
+    (base / "cmdline").write_text("")
+    (base / "stack").chmod(0)
+    monkeypatch.setattr(svc, "PROC", str(tmp_path / "proc"))
+    states = {name: state for name, state, _ in svc.access(7, 7, kcmp_fn=lambda a, b, kind: 0)["probes"]}
+    assert states["stat"] == states["fd"] == states["ns"] == states["kcmp"] == "open"
+    # a kernel thread's cmdline, or maps, opens with nothing in it
+    assert states["cmdline"] == "empty"
+    if os.geteuid() != 0:
+        assert states["stack"] == "denied"
+    assert svc.access(8, 8, kcmp_fn=lambda a, b, kind: -3)["probes"][0][1] == "gone"

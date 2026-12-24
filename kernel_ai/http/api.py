@@ -60,6 +60,7 @@ from kernel_ai.http.api_handlers.processes import (
     get_thread_wait,
     get_processes,
     get_processes_detailed,
+    clone_map,
     process_metro,
     processes_realtime,
     scheduler_pelt,
@@ -75,6 +76,7 @@ from kernel_ai.http.api_handlers.genome import syscall_genome
 
 __all__ = [
     "active_connections",
+    "clone_map",
     "crypto_aes_demo",
     "crypto_realtime",
     "devices_realtime",

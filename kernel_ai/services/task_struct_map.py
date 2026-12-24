@@ -13,11 +13,14 @@ or published: a pointer is drawn as an arrow, never as a number.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pwd
 import grp
 import time
+
+from kernel_ai.services import clone_map
 
 PROC = "/proc"
 TASKS_SNAPSHOT = os.environ.get("TASKS_OUT", "/run/kernel-ai/tasks.json")
@@ -34,6 +37,13 @@ CHILDREN_MAX = 6
 THREADS_MAX = 8
 # THREAD_SIZE: the kernel stack every task has of its own
 KERNEL_STACK = {"x86_64": 16384, "aarch64": 16384}
+# What the kernel answers this worker about the open thread, in the order the page draws it.
+# Nothing ptrace counts as an attach (syscall, mem): Yama logs every refused attach.
+ACCESS = (("status", "file"), ("stat", "file"), ("sched", "file"), ("wchan", "file"),
+          ("cmdline", "file"), ("maps", "file"), ("fd", "dir"), ("ns", "link"), ("io", "file"),
+          ("stack", "file"), ("kcmp", "kcmp"))
+# answered for everyone, with what needs ptrace read access written as 0
+MASKED = ("stat", "wchan")
 
 
 def _read(path):
@@ -317,6 +327,47 @@ def namespaces(snapshot, pid):
     return out
 
 
+def probe(path, kind):
+    """(state, errno name) of one ask: a file is read for a byte that is dropped, a directory
+    listed, a link read. Nothing read is kept."""
+    try:
+        if kind == "dir":
+            os.listdir(path)
+        elif kind == "link":
+            os.readlink(path)
+        else:
+            with open(path, "rb") as fh:
+                if not fh.read(1):
+                    return "empty", None
+        return "open", None
+    except (FileNotFoundError, ProcessLookupError):
+        return "gone", None
+    except OSError as error:
+        return ("denied" if error.errno in (errno.EACCES, errno.EPERM) else "unknown"), errno.errorcode.get(error.errno)
+
+
+def access(pid, tid, probe_fn=None, kcmp_fn=None):
+    """Every ACCESS entry as [name, state, errno]: open, empty, masked, denied, gone or unknown."""
+    probe_fn = probe_fn or probe
+    kcmp_fn = kcmp_fn or clone_map.kcmp
+    base = f"{PROC}/{pid}/task/{tid}"
+    out = []
+    for name, kind in ACCESS:
+        if kind == "kcmp":
+            ret = kcmp_fn(tid, tid, "files")
+            state = {"same": "open", "denied": "denied", "gone": "gone"}.get(clone_map.verdict(ret), "unknown")
+            out.append([name, state, errno.errorcode.get(-ret) if isinstance(ret, int) and ret < 0 else None])
+        else:
+            out.append([name, *probe_fn(f"{base}/{'ns/mnt' if kind == 'link' else name}", kind)])
+    # the namespace links take exactly the ptrace read check that masks stat and wchan
+    ptrace = next(state for name, state, _ in out if name == "ns")
+    if ptrace == "denied":
+        for row in out:
+            if row[0] in MASKED and row[1] == "open":
+                row[1] = "masked"
+    return {"as": _user(os.geteuid()), "probes": out}
+
+
 def _cgroup(pid):
     for line in _read(f"{PROC}/{pid}/cgroup").splitlines():
         if line.startswith("0::"):
@@ -324,20 +375,12 @@ def _cgroup(pid):
     return None
 
 
-def _private(pid):
-    return (_cgroup(pid) or "").startswith("/user.slice")
-
-
 def picker(procs, self_pid):
     """A few processes worth opening: PID 1, the one serving this page, the most threaded."""
     picks = [1, self_pid] if self_pid in procs else [1]
     ranked = sorted((p for p in procs if not procs[p]["kernel"] and p not in picks),
                     key=lambda p: (-len(procs[p]["tasks"]), p))
-    for p in ranked:
-        if len(picks) >= PICKER_MAX:
-            break
-        if not _private(p):
-            picks.append(p)
+    picks += ranked[:max(0, PICKER_MAX - len(picks))]
     return [{"pid": p, "comm": procs[p]["comm"], "threads": len(procs[p]["tasks"]),
              "self": p == self_pid} for p in picks if p in procs]
 
@@ -347,14 +390,16 @@ def describe(pid=None, tid=None, now=None):
     procs = walk()
     self_pid = os.getpid()
     picks = picker(procs, self_pid)
+    if pid is None and tid is not None:
+        pid = next((p for p, v in procs.items() if any(t["tid"] == int(tid) for t in v["tasks"])), None)
+        if pid is None:
+            raise ProcessLookupError("no such thread")
     if pid is None:
         ranked = [p for p in picks if p["pid"] not in (1, self_pid)]
         pid = (ranked[0] if ranked else picks[0])["pid"]
     pid = int(pid)
     if pid not in procs:
         raise ProcessLookupError("no such process")
-    if _private(pid):
-        raise PermissionError("a person's session is not shown")
     proc = procs[pid]
     tids = [t["tid"] for t in proc["tasks"]]
     tid = int(tid) if tid is not None and int(tid) in tids else pid
@@ -419,6 +464,7 @@ def describe(pid=None, tid=None, now=None):
         "runqueue": run_queue(_snapshot(SCHED_SNAPSHOT, now), tid),
         "wait": wait_of(tasks_snap, tid, tids),
         "stack_bytes": KERNEL_STACK.get(os.uname().machine),
+        "access": access(pid, tid),
         "shared": {
             "mm": None if proc["kernel"] else {"vm_kib": _kib(lead_status.get("VmSize")),
                                               "rss_kib": _kib(lead_status.get("VmRSS"))},

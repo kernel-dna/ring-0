@@ -18,6 +18,7 @@ class ProcessesSubsystemVisualization {
         this.layoutMode = 'task';
         this.metro = null;
         this.taskMap = null;
+        this.cloneLab = null;
         this.modeButtons = new Map();
         this.edgeFilter = 'all';
         this.filterButtons = new Map();
@@ -55,7 +56,17 @@ class ProcessesSubsystemVisualization {
         this.onResize();
         window.addEventListener('resize', () => this.onResize());
         if (typeof window.ProcessMetro === 'function') this.metro = new window.ProcessMetro(this.container);
-        if (typeof window.TaskStructMap === 'function') this.taskMap = new window.TaskStructMap(this.container);
+        if (typeof window.TaskStructMap === 'function') {
+            this.taskMap = new window.TaskStructMap(this.container, {
+                openClone: window.CloneLab ? (pid, tid) => this.openClone(pid, tid) : null,
+            });
+        }
+        if (typeof window.CloneLab === 'function') {
+            this.cloneLab = new window.CloneLab(this.container, {
+                taskTarget: () => (this.taskMap && this.taskMap.data ? { pid: this.taskMap.pid, tid: this.taskMap.tid } : null),
+                openTask: this.taskMap ? (pid, tid) => this.openTask(pid, tid) : null,
+            });
+        }
 
         this.exitButton = document.createElement('button');
         this.exitButton.textContent = 'BACK TO MAIN';
@@ -81,6 +92,7 @@ class ProcessesSubsystemVisualization {
         `;
         const modes = [
             ...(this.taskMap ? [{ key: 'task', label: 'TASK_STRUCT' }] : []),
+            ...(this.cloneLab ? [{ key: 'clone', label: 'CLONE()' }] : []),
             ...(this.metro ? [{ key: 'life', label: 'LIFE' }] : []),
             { key: 'wireframe', label: 'WIREFRAME PROC' }
         ];
@@ -123,10 +135,20 @@ class ProcessesSubsystemVisualization {
         this.applyLightMode();
     }
 
-    // TASK_STRUCT (TaskStructMap) and LIFE (ProcessMetro) are drawn on the light page;
-    // WIREFRAME keeps the canvas and its dark HUD.
+    // TASK_STRUCT (TaskStructMap), CLONE() (CloneLab) and LIFE (ProcessMetro) are drawn on the
+    // light page; WIREFRAME keeps the canvas and its dark HUD.
     lightLayers() {
-        return { task: this.taskMap, life: this.metro };
+        return { task: this.taskMap, clone: this.cloneLab, life: this.metro };
+    }
+
+    openTask(pid, tid) {
+        this.taskMap.open(pid, tid);
+        this.setLayoutMode('task');
+    }
+
+    openClone(pid, tid) {
+        this.cloneLab.open(pid, tid);
+        this.setLayoutMode('clone');
     }
 
     isLightMode() {

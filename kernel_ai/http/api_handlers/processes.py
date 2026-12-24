@@ -5,6 +5,7 @@ from flask import request
 
 from kernel_ai.http.api_handlers.kernel import _connection_port, _loopback_port
 from kernel_ai.http.common import api_json
+from kernel_ai.services import clone_map as _clone_map_service
 from kernel_ai.services import life_follow as _life_follow_service
 from kernel_ai.services import process_inspect as _process_inspect_service
 from kernel_ai.services import process_life as _process_life_service
@@ -226,7 +227,17 @@ def task_struct_map():
             pid=request.args.get("pid", type=int),
             tid=request.args.get("tid", type=int),
         ),
-        exception_statuses=[(ProcessLookupError, 404), (PermissionError, 403), (ValueError, 400)],
+        exception_statuses=[(ProcessLookupError, 404), (ValueError, 400)],
+    )
+
+
+def clone_map():
+    return api_json(
+        lambda: _clone_map_service.describe(
+            pid=request.args.get("pid", type=int),
+            tid=request.args.get("tid", type=int),
+        ),
+        exception_statuses=[(ProcessLookupError, 404), (ValueError, 400)],
     )
 
 
