@@ -15,25 +15,31 @@
     const CARD = { paper: '#333333', text: '#f4f4ec', muted: '#b8b8b2', accent: '#e2a33e' };
     const FONT = "'Share Tech Mono', monospace";
 
-    // the block: rows in task_struct's declaration order
-    const BX = 600;
-    const BW = 240;
-    const BY = 112;
-    const RY = 138;
-    const RH = 20;
+    // the scene: this thread's task_struct in front, the other threads' on edge in a drum behind
+    // it like records in a jukebox, the objects they all share on the far wall
+    const BX = 560;
+    const BW = 320;
+    const BY = 364;
+    const RY = 390;
+    const RH = 18;
     const rowY = (i) => RY + i * RH + RH / 2;
-    // lanes from pointer rows down to the shared objects, and the bus they turn along
-    const BOX_Y = 728;
-    const BOX_W = 185;
-    const boxX = (i) => 30 + i * 197;
+    // the drum turns about the middle of the block's top edge; its lower half is behind the block
+    const HUB = [720, BY];
+    const DRUM = { r1: 100, r2: 146, tab: 156 };
+    const SLOTS_MIN = 24;
+    const WALL_Y = 112;
+    const WALL_H = 78;
+    const WALL_W = 104;
+    // each pointer leaves its row on a lane and turns along the top to its box on the wall; higher
+    // rows take the inner lanes and turn higher, so no two pointers cross
     const SHARED = [
-        { key: 'mm', row: 6, lane: 566, bus: 698, title: 'mm_struct' },
-        { key: 'cred', row: 17, lane: 574, bus: 706, title: 'cred' },
-        { key: 'fs', row: 19, lane: 582, bus: 714, title: 'fs_struct' },
-        { key: 'files', row: 20, lane: 864, bus: 714, title: 'files_struct' },
-        { key: 'nsproxy', row: 21, lane: 872, bus: 706, title: 'nsproxy' },
-        { key: 'signal', row: 22, lane: 880, bus: 698, title: 'signal_struct' },
-        { key: 'sighand', row: 23, lane: 888, bus: 690, title: 'sighand_struct' },
+        { key: 'mm', row: 6, lane: 548, turn: 198, x: 414, title: 'mm_struct' },
+        { key: 'cred', row: 17, lane: 540, turn: 204, x: 302, title: 'cred' },
+        { key: 'fs', row: 19, lane: 532, turn: 210, x: 190, title: 'fs_struct' },
+        { key: 'files', row: 20, lane: 896, turn: 198, x: 940, title: 'files_struct' },
+        { key: 'nsproxy', row: 21, lane: 904, turn: 204, x: 1052, title: 'nsproxy' },
+        { key: 'signal', row: 22, lane: 912, turn: 210, x: 1164, title: 'signal_struct' },
+        { key: 'sighand', row: 23, lane: 920, turn: 216, x: 1276, title: 'sighand_struct' },
     ];
     const STATE = { R: 'running', S: 'sleeping', D: 'disk sleep', I: 'idle', T: 'stopped', t: 'traced', Z: 'zombie' };
 
@@ -50,7 +56,7 @@
         real_parent: ['real_parent, children, sibling', 'real_parent points to the process that forked it. children is the head of the list of its own children, linked through their sibling fields in fork order. When a parent exits, its children are handed to a subreaper or to PID 1.'],
         group_leader: ['group_leader', 'Points to the first thread of the process, the one whose pid equals tgid.'],
         thread_pid: ['thread_pid → struct pid', 'The pid namespace keeps struct pid in an IDR: a radix tree (xarray) with 64 slots per node, 6 bits of the number per level. kill(1234) and /proc/1234 walk it from the root. struct pid points back to the task.'],
-        thread_node: ['thread_node → the thread group', 'Links every thread of the process into one list whose head, thread_head, lives in the shared signal_struct. Every thread is a full task_struct of its own.'],
+        thread_node: ['thread_node → the thread group', 'Links every thread of the process into one list whose head, thread_head, lives in the shared signal_struct. Every thread is a full task_struct of its own: on the drum each stands on edge, amber running, red in disk sleep, dark asleep.'],
         'utime · stime': ['utime · stime', 'CPU time this thread spent in user mode and in the kernel.'],
         'nvcsw · nivcsw': ['nvcsw · nivcsw', 'Context switches: voluntary (it went to sleep) and involuntary (the scheduler took the CPU away).'],
         start_time: ['start_time', 'When the thread was created, on the boot clock.'],
@@ -223,6 +229,10 @@
 
         defs() {
             const defs = el(this.svg, 'defs');
+            [['lift', 9, 12, 0.24]].forEach(([id, dy, blur, alpha]) => {
+                const f = el(defs, 'filter', { id: `tsm-${id}`, x: '-20%', y: '-10%', width: '140%', height: '130%' });
+                el(f, 'feDropShadow', { dx: 0, dy, stdDeviation: blur, 'flood-color': '#000000', 'flood-opacity': alpha });
+            });
             [['ink', C.ink], ['accent', C.accent]].forEach(([id, color]) => {
                 const m = el(defs, 'marker', {
                     id: `tsm-head-${id}`, viewBox: '0 0 10 10', refX: 9, refY: 5,
@@ -280,6 +290,64 @@
             if (sub) txt(this.svg, x, y + 15, sub, 11, C.muted);
         }
 
+        // draws into a group of its own, so the piece can be moved as one
+        piece(draw) {
+            const root = this.svg;
+            const g = el(root, 'g');
+            this.svg = g;
+            try {
+                draw();
+            } finally {
+                this.svg = root;
+            }
+            return g;
+        }
+
+        // choosing another thread of the group works like a jukebox: the open one folds back into
+        // the top slot, the drum turns until the chosen one is under the gripper, and that one is
+        // taken out and unfolds in front
+        select(before, hero, still) {
+            if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+            const threads = this.data.threads;
+            const was = threads.findIndex((t) => t.tid === before.tid);
+            const now = threads.findIndex((t) => t.tid === this.data.tid);
+            if (was < 0 || now < 0) return;
+            const turn = (now - was) * (360 / Math.max(threads.length, SLOTS_MIN));
+            const fold = 260;
+            const spin = Math.min(900, 240 + Math.abs(turn) * 3);
+            const lift = 320;
+            // slots pass under a still mouse while the drum turns: no cards and no clicks until done
+            this.hover = null;
+            this.card.style.display = 'none';
+            this.svg.style.pointerEvents = 'none';
+            clearTimeout(this.busy);
+            this.busy = setTimeout(() => { this.svg.style.pointerEvents = ''; }, fold + spin + lift);
+            const origin = `${HUB[0]}px ${HUB[1]}px`;
+            const height = RY + ROWS.length * RH - BY;
+            const slot = `translate(0px, ${-DRUM.r2}px) scale(${4 / BW}, ${(DRUM.r2 - DRUM.r1) / height})`;
+
+            hero.after(before.hero);
+            before.hero.setAttribute('pointer-events', 'none');
+            before.hero.style.transformOrigin = origin;
+            before.hero.animate([{ transform: 'none' }, { transform: slot }], { duration: fold, easing: 'ease-in', fill: 'forwards' })
+                .onfinish = () => before.hero.remove();
+            const back = this.slots[before.tid];
+            if (back) back.animate([{ opacity: 0 }, { opacity: 0 }], { duration: fold });
+            this.drum.style.transformOrigin = origin;
+            this.drum.animate([{ transform: `rotate(${turn}deg)` }, { transform: 'rotate(0deg)' }],
+                { duration: spin, delay: fold, easing: 'cubic-bezier(.45,.05,.25,1)', fill: 'backwards' });
+            // the chosen record rides the drum to the top; the empty slot shows once it is out
+            const out = this.slots[this.data.tid];
+            if (out) out.animate([{ opacity: 1 }, { opacity: 1 }], { duration: fold + spin });
+            if (this.gap) this.gap.animate([{ opacity: 0 }, { opacity: 0 }], { duration: fold + spin });
+            this.grip.animate([{ transform: 'translateY(0px)' }, { transform: 'translateY(8px)', offset: 0.5 }, { transform: 'translateY(0px)' }],
+                { duration: 300, delay: fold + spin - 150 });
+            hero.style.transformOrigin = origin;
+            hero.animate([{ transform: slot, opacity: 0 }, { transform: slot, opacity: 1, offset: 0.01 }, { transform: 'none', opacity: 1 }],
+                { duration: lift, delay: fold + spin, easing: 'ease-out', fill: 'backwards' });
+            still.forEach((g) => g.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: fold + spin + lift - 80, fill: 'backwards' }));
+        }
+
         // ---- the scene ------------------------------------------------------------------
 
         render() {
@@ -298,14 +366,17 @@
             this.drawAccess(d);
             this.drawRing(d);
             this.drawFamily(d);
-            this.drawThreads(d);
             this.drawWait(d);
             this.drawRunQueue(d);
             this.drawIdr(d);
             this.drawShared(d);
-            this.drawBlock(d);
-            this.drawPointers(d);
+            this.drawDrum(d);
+            const hero = this.piece(() => this.drawBlock(d));
+            const pointers = this.piece(() => this.drawPointers(d));
             this.late.forEach((draw) => draw());
+            const before = this.scene;
+            this.scene = { pid: d.pid, tid: d.tid, hero };
+            if (before && before.pid === d.pid && before.tid !== d.tid) this.select(before, hero, [pointers, this.readout]);
             if (this.hover) this.showCard(this.hover);
         }
 
@@ -369,43 +440,108 @@
             });
         }
 
+        // this thread's task_struct: the one object in front, dark like the plates of the main page
         drawBlock(d) {
             const f = d.fields;
-            const n = d.threads_total;
-            // the other threads' task_structs, stacked behind this one
-            for (let k = Math.min(3, n - 1); k >= 1; k -= 1) {
-                this.box(BX + 4 * k, BY - 4 * k, BW, RY - BY + ROWS.length * RH, { fill: C.panel, stroke: C.faint, sw: 1 });
-            }
-            this.box(BX, BY, BW, RY - BY + ROWS.length * RH, { fill: C.well, stroke: C.ink, sw: 1.6 });
-            el(this.svg, 'rect', { x: BX, y: BY, width: BW, height: RY - BY, rx: 4, fill: C.ink });
-            txt(this.svg, BX + 10, BY + 17, 'struct task_struct', 12, CARD.text);
+            const bottom = RY + ROWS.length * RH;
+            el(this.svg, 'rect', { x: BX, y: BY, width: BW, height: bottom - BY, rx: 5, fill: C.ink, filter: 'url(#tsm-lift)' });
+            el(this.svg, 'rect', { x: BX, y: BY, width: BW, height: RY - BY, rx: 5, fill: '#1f1f1e' });
+            txt(this.svg, BX + 12, BY + 17, 'struct task_struct', 12, CARD.text);
             const size = d.slab && d.slab.object_size ? `${group(d.slab.object_size)} B` : '';
-            txt(this.svg, BX + BW - 10, BY + 17, size, 11, CARD.muted, 'end');
+            txt(this.svg, BX + BW - 12, BY + 17, size, 11, CARD.muted, 'end');
 
             ROWS.forEach((row, i) => {
                 const y = rowY(i);
-                if (i % 2 === 1) el(this.svg, 'rect', { x: BX + 1, y: y - RH / 2, width: BW - 2, height: RH, fill: C.panel });
+                if (i % 2 === 1) el(this.svg, 'rect', { x: BX, y: y - RH / 2, width: BW, height: RH, fill: '#3b3b39' });
                 const ptr = !!row.side;
-                txt(this.svg, BX + 10, y + 4, row.name, 12, ptr ? C.text : C.soft);
+                txt(this.svg, BX + 12, y + 4, row.name, 12, ptr ? CARD.text : CARD.muted);
                 const v = row.value(d, f);
                 const hot = row.hot && row.hot(d, f);
-                txt(this.svg, BX + BW - 10, y + 4, clip(v, 17), 11, hot ? C.accent : C.soft, 'end');
+                txt(this.svg, BX + BW - 12, y + 4, clip(v, 22), 11, hot ? CARD.accent : '#c8ccd4', 'end');
                 if (ptr) {
                     const x = row.side === 'left' ? BX : BX + BW;
-                    el(this.svg, 'circle', { cx: x, cy: y, r: 3.2, fill: C.ink });
+                    el(this.svg, 'circle', { cx: x, cy: y, r: 3.4, fill: CARD.text, stroke: C.ink, 'stroke-width': 1.2 });
                 }
                 const go = row.go && row.go(d);
                 if (go) this.follow(BX, y - RH / 2, BW, RH, row.info || row.name, go.pid, go.tid ?? null, go.step);
                 else this.hit(BX, y - RH / 2, BW, RH, row.info || row.name);
             });
-            const top = BY + (RY - BY) + ROWS.length * RH;
-            const caption = n > 1 ? `this is 1 of ${group(n)}: one per thread` : 'some of its fields, in declaration order';
-            txt(this.svg, BX + BW / 2, top + 16, caption, 11, C.muted, 'middle');
+        }
+
+        // the thread group as a jukebox drum: every thread's task_struct on edge in its slot, in
+        // thread_node order; the open one's slot is at the top under the gripper, and empty
+        drawDrum(d) {
+            const [cx, cy] = HUB;
+            const { r1, r2, tab } = DRUM;
+            const threads = d.threads;
+            const n = d.threads_total;
+            const here = threads.findIndex((t) => t.tid === d.tid);
+            const step = 360 / Math.max(threads.length, SLOTS_MIN);
+            const what = (t) => (t.state === 'R' ? 'running' : (t.wait || STATE[t.state] || t.state));
+            const way = (i) => {
+                const k = i - here;
+                return `->thread_node.${k > 0 ? 'next' : 'prev'}${Math.abs(k) > 1 ? ` ×${Math.abs(k)}` : ''}`;
+            };
+            txt(this.svg, cx, 128, `thread group · ${group(n)} thread${n === 1 ? '' : 's'}`, 12, C.soft, 'middle');
+            txt(this.svg, cx, 143, 'thread_node list on a drum · the open one is out', 11, C.muted, 'middle');
+            el(this.svg, 'circle', { cx, cy, r: tab + 4, fill: 'none', stroke: C.line, 'stroke-width': 1 });
+            el(this.svg, 'circle', { cx, cy, r: r1 - 6, fill: C.well, stroke: C.line, 'stroke-width': 1 });
+
+            this.slots = {};
+            this.gap = null;
+            const half = Math.max(4, Math.min(10, (r1 * step * Math.PI) / 360));
+            this.drum = this.piece(() => threads.forEach((t, i) => {
+                const deg = -90 + (i - here) * step;
+                const g = el(this.svg, 'g', { transform: `translate(${cx},${cy}) rotate(${deg})` });
+                const open = i === here;
+                if (open) this.gap = el(g, 'rect', { x: r1, y: -2.5, width: tab - r1, height: 5, fill: 'none', stroke: C.faint, 'stroke-width': 1, 'stroke-dasharray': '3 2' });
+                const rec = el(g, 'g', open ? { opacity: 0 } : {});
+                el(rec, 'rect', { x: r1, y: -2, width: r2 - r1, height: 4, fill: t.state === 'R' ? C.accent : (t.state === 'D' ? C.alarm : C.ink) });
+                const label = el(rec, 'rect', { x: r2 + 1, y: -3, width: tab - r2 - 1, height: 6, rx: 1, fill: CARD.text, stroke: C.faint, 'stroke-width': 0.8 });
+                this.slots[t.tid] = rec;
+                if (open) return;
+                const area = el(g, 'rect', { x: r1 - 4, y: -half, width: tab - r1 + 10, height: half * 2, fill: 'transparent', style: 'cursor:pointer' });
+                const a = (deg * Math.PI) / 180;
+                area.addEventListener('mouseenter', () => {
+                    label.setAttribute('fill', C.accentDim);
+                    label.setAttribute('stroke', C.accent);
+                    this.hover = { key: 'thread_node', hint: `${way(i)} → ${t.tid} · ${what(t)}`, x: cx + tab * Math.cos(a), y: cy + tab * Math.sin(a) + 8 };
+                    this.showCard(this.hover);
+                });
+                area.addEventListener('mouseleave', () => {
+                    label.setAttribute('fill', CARD.text);
+                    label.setAttribute('stroke', C.faint);
+                    this.hover = null;
+                    this.card.style.display = 'none';
+                });
+                area.addEventListener('click', () => this.open(d.pid, t.tid, way(i)));
+            }));
+            this.grip = this.piece(() => {
+                const y = cy - tab - 6;
+                el(this.svg, 'path', { d: `M${cx - 8},${y + 4} V${y - 10} H${cx + 8} V${y + 4} M${cx},${y - 10} V${y - 24}`, stroke: C.ink, 'stroke-width': 2, fill: 'none', 'stroke-linejoin': 'round' });
+                el(this.svg, 'rect', { x: cx - 14, y: y - 32, width: 28, height: 8, rx: 2, fill: C.ink });
+            });
+
+            const next = threads[here + 1];
+            const prev = threads[here - 1];
+            this.readout = this.piece(() => {
+                txt(this.svg, cx, cy - 46, `thread ${group((d.threads_from || 0) + here + 1)} of ${group(n)}`, 12, C.text, 'middle');
+                if (next) {
+                    txt(this.svg, cx, cy - 28, clip(`next ${next.tid} · ${what(next)}`, 24), 11, C.soft, 'middle');
+                    this.follow(cx - 80, cy - 40, 160, 16, 'thread_node', d.pid, next.tid, way(here + 1));
+                }
+                if (prev) {
+                    txt(this.svg, cx, cy - 12, clip(`prev ${prev.tid} · ${what(prev)}`, 24), 11, C.muted, 'middle');
+                    this.follow(cx - 80, cy - 24, 160, 16, 'thread_node', d.pid, prev.tid, way(here - 1));
+                }
+                if (!next && !prev) txt(this.svg, cx, cy - 28, 'the only one', 11, C.muted, 'middle');
+            });
+            this.anchors.thread = [cx + Math.sqrt((tab + 4) ** 2 - 40 ** 2), cy - 40];
         }
 
         drawRing(d) {
-            const cx = 430;
-            const cy = 246;
+            const cx = 150;
+            const cy = 340;
             const r = 72;
             const members = d.ring.members;
             const n = members.length;
@@ -414,7 +550,7 @@
                 const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
                 return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
             };
-            this.title(344, 132, 'tasks · every process, one ring', 'list_head, in creation order');
+            this.title(30, 226, 'tasks · every process, one ring', 'list_head, in creation order');
             el(this.svg, 'circle', { cx, cy, r, fill: 'none', stroke: C.line, 'stroke-width': 1.4 });
             members.forEach(([pid, comm, kernel], i) => {
                 if (i === at || i === 0) return;
@@ -495,11 +631,11 @@
             const a = d.access;
             if (!a) return;
             const cx = 150;
-            const cy = 246;
+            const cy = 770;
             const probes = a.probes;
             const n = probes.length;
             const owner = d.shared.cred && d.shared.cred.uid;
-            this.title(30, 132, 'access · what the kernel tells this page', `asked as ${a.as || '?'} · the task is ${owner || '?'}'s`);
+            this.title(30, 656, 'access · what the kernel tells this page', `asked as ${a.as || '?'} · the task is ${owner || '?'}'s`);
             const lock = this.lockedPid !== d.pid && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             this.lockedPid = d.pid;
             const g = el(this.svg, 'g');
@@ -574,15 +710,17 @@
             const fam = d.family;
             const parent = fam.ancestors[0];
             const cx = 300;
-            this.title(30, 348, 'family · real_parent, children, sibling');
+            const T = 452;
+            this.title(30, T, 'family · real_parent, children, sibling');
             if (this.links.openClone) {
-                const t = txt(this.svg, cx + 210, 348, 'how clone() made it →', 11, C.accent, 'end');
+                const ly = T + 156;
+                const t = txt(this.svg, cx + 210, ly, 'how clone() made it →', 11, C.accent, 'end');
                 const len = t.getComputedTextLength();
-                el(this.svg, 'line', { x1: cx + 210 - len, y1: 351, x2: cx + 210, y2: 351, stroke: C.accent, 'stroke-width': 1 });
-                const r = el(this.svg, 'rect', { x: cx + 208 - len, y: 336, width: len + 4, height: 18, fill: 'transparent', style: 'cursor:pointer' });
+                el(this.svg, 'line', { x1: cx + 210 - len, y1: ly + 3, x2: cx + 210, y2: ly + 3, stroke: C.accent, 'stroke-width': 1 });
+                const r = el(this.svg, 'rect', { x: cx + 208 - len, y: ly - 12, width: len + 4, height: 18, fill: 'transparent', style: 'cursor:pointer' });
                 r.addEventListener('click', () => this.links.openClone(d.pid, d.tid));
             }
-            this.hit(cx - 210, 366, 420, 124, 'real_parent');
+            this.hit(cx - 210, T + 18, 420, 124, 'real_parent');
             const node = (x, y, w, label, { hot = false, empty = false } = {}) => {
                 this.box(x - w / 2, y - 12, w, 24, {
                     fill: hot ? C.accentDim : C.well, stroke: empty ? C.faint : (hot ? C.accent : C.ink), sw: hot ? 1.8 : 1.2,
@@ -590,81 +728,40 @@
                 txt(this.svg, x, y + 4, label, 11, empty ? C.muted : C.text, 'middle');
             };
             const up = fam.ancestors.slice(1, 3).map((a) => clip(a.comm, 10)).reverse();
-            if (up.length) txt(this.svg, cx - 66, 384, `${up.join(' › ')} ›`, 11, C.muted, 'end');
-            node(cx, 380, 120, parent ? clip(`${parent.comm} · ${parent.pid}`, 17) : '—');
-            node(cx, 428, 120, clip(`${d.comm} · ${d.pid}`, 17), { hot: true });
-            this.anchors.family = [cx + 60, 428];
-            node(cx - 150, 428, 104, fam.sibling_prev ? clip(fam.sibling_prev.comm, 14) : 'list head', { empty: !fam.sibling_prev });
-            node(cx + 150, 428, 104, fam.sibling_next ? clip(fam.sibling_next.comm, 14) : 'list head', { empty: !fam.sibling_next });
+            const [y0, y1, y2] = [T + 32, T + 80, T + 128];
+            if (up.length) txt(this.svg, cx - 66, y0 + 4, `${up.join(' › ')} ›`, 11, C.muted, 'end');
+            node(cx, y0, 120, parent ? clip(`${parent.comm} · ${parent.pid}`, 17) : '—');
+            node(cx, y1, 120, clip(`${d.comm} · ${d.pid}`, 17), { hot: true });
+            this.anchors.family = [cx + 60, y1];
+            node(cx - 150, y1, 104, fam.sibling_prev ? clip(fam.sibling_prev.comm, 14) : 'list head', { empty: !fam.sibling_prev });
+            node(cx + 150, y1, 104, fam.sibling_next ? clip(fam.sibling_next.comm, 14) : 'list head', { empty: !fam.sibling_next });
             const child = fam.children[0];
-            node(cx, 476, 120, child ? clip(`${child.comm} · ${child.pid}`, 17) : 'empty list', { empty: !child });
-            this.arrow(`M${cx},416 V392`);
-            txt(this.svg, cx + 6, 406, 'real_parent', 11, C.muted);
-            this.arrow(`M${cx},440 V464`);
-            txt(this.svg, cx + 6, 455, 'children', 11, C.muted);
-            this.arrow(`M${cx - 60},428 H${cx - 98}`);
-            this.arrow(`M${cx + 60},428 H${cx + 98}`);
-            txt(this.svg, cx - 79, 410, 'sibling', 11, C.muted, 'middle');
-            if (fam.children_total > 1) txt(this.svg, cx + 66, 480, `+${fam.children_total - 1} more`, 11, C.muted);
-            if (parent) txt(this.svg, cx + 66, 384, `${group(fam.siblings_total)} children`, 11, C.muted);
-            if (parent && parent.pid > 0) this.follow(cx - 60, 368, 120, 24, 'real_parent', parent.pid, null, '->real_parent');
-            if (fam.sibling_prev) this.follow(cx - 202, 416, 104, 24, 'real_parent', fam.sibling_prev.pid, null, '->sibling.prev');
-            if (fam.sibling_next) this.follow(cx + 98, 416, 104, 24, 'real_parent', fam.sibling_next.pid, null, '->sibling.next');
-            if (child) this.follow(cx - 60, 464, 120, 24, 'real_parent', child.pid, null, '->children.next');
-        }
-
-        drawThreads(d) {
-            const threads = d.threads;
-            const before = d.threads_from || 0;
-            const after = d.threads_total - before - threads.length;
-            const shown = d.threads_total > threads.length ? ` · ${threads.length} shown` : '';
-            this.title(30, 508, `thread group · ${group(d.threads_total)} thread${d.threads_total === 1 ? '' : 's'}`, `thread_node list, its head in signal_struct${shown}`);
-            const hx = 30;
-            const hy = 552;
-            this.box(hx, hy, 84, 36, { fill: C.panel });
-            txt(this.svg, hx + 42, hy + 15, 'signal->', 11, C.soft, 'middle');
-            txt(this.svg, hx + 42, hy + 29, 'thread_head', 11, C.soft, 'middle');
-            if (before) txt(this.svg, hx, hy + 54, `+${group(before)} before`, 11, C.muted);
-            const pos = (i) => [128 + (i % 4) * 104, 552 + Math.floor(i / 4) * 44];
-            const pts = [[hx + 84, hy + 18], ...threads.map((_, i) => { const [x, y] = pos(i); return [x, y + 18]; })];
-            for (let i = 0; i < pts.length - 1; i += 1) {
-                const [x1, y1] = pts[i];
-                const [x2, y2] = pts[i + 1];
-                const from = i === 0 ? x1 : x1 + 96;
-                if (y1 === y2) this.arrow(`M${from},${y1} H${x2}`, { width: 1.2, dashed: i === 0 && before > 0 });
-                else this.arrow(`M${from},${y1} H${from + 8} V${y1 + 22} H${x2 - 8} V${y2} H${x2}`, { width: 1.2 });
-            }
-            if (after > 0) {
-                const [x, y] = pos(threads.length - 1);
-                txt(this.svg, x + 48, y + 52, `+${group(after)} after`, 11, C.muted, 'middle');
-            }
-            const here = threads.findIndex((t) => t.tid === d.tid);
-            threads.forEach((t, i) => {
-                const [x, y] = pos(i);
-                const on = i === here;
-                this.box(x, y, 96, 36, { fill: on ? C.accentDim : C.well, stroke: on ? C.accent : C.ink, sw: on ? 1.8 : 1.1 });
-                txt(this.svg, x + 6, y + 15, `${t.tid} · ${t.state}`, 11, C.text);
-                txt(this.svg, x + 6, y + 29, clip(t.state === 'R' ? 'running' : (t.wait || STATE[t.state] || ''), 13), 11, C.muted);
-                if (on) {
-                    this.anchors.thread = [x + 48, y];
-                    this.hit(x, y, 96, 36, 'thread_node');
-                } else {
-                    const k = i - here;
-                    this.follow(x, y, 96, 36, 'thread_node', d.pid, t.tid, `->thread_node.${k > 0 ? 'next' : 'prev'}${Math.abs(k) > 1 ? ` ×${Math.abs(k)}` : ''}`);
-                }
-            });
+            node(cx, y2, 120, child ? clip(`${child.comm} · ${child.pid}`, 17) : 'empty list', { empty: !child });
+            this.arrow(`M${cx},${y1 - 12} V${y0 + 12}`);
+            txt(this.svg, cx + 6, y0 + 26, 'real_parent', 11, C.muted);
+            this.arrow(`M${cx},${y1 + 12} V${y2 - 12}`);
+            txt(this.svg, cx + 6, y1 + 27, 'children', 11, C.muted);
+            this.arrow(`M${cx - 60},${y1} H${cx - 98}`);
+            this.arrow(`M${cx + 60},${y1} H${cx + 98}`);
+            txt(this.svg, cx - 79, y1 - 18, 'sibling', 11, C.muted, 'middle');
+            if (fam.children_total > 1) txt(this.svg, cx + 66, y2 + 4, `+${fam.children_total - 1} more`, 11, C.muted);
+            if (parent) txt(this.svg, cx + 66, y0 + 4, `${group(fam.siblings_total)} children`, 11, C.muted);
+            if (parent && parent.pid > 0) this.follow(cx - 60, y0 - 12, 120, 24, 'real_parent', parent.pid, null, '->real_parent');
+            if (fam.sibling_prev) this.follow(cx - 202, y1 - 12, 104, 24, 'real_parent', fam.sibling_prev.pid, null, '->sibling.prev');
+            if (fam.sibling_next) this.follow(cx + 98, y1 - 12, 104, 24, 'real_parent', fam.sibling_next.pid, null, '->sibling.next');
+            if (child) this.follow(cx - 60, y2 - 12, 120, 24, 'real_parent', child.pid, null, '->children.next');
         }
 
         drawWait(d) {
             const w = d.wait || {};
-            const x0 = 900;
-            this.title(x0, 132, 'wait queue', w.waiting ? `asleep in ${w.call} · ${w.wchan || ''}` : '');
+            const x0 = 930;
+            this.title(x0, 262, 'wait queue', w.waiting ? `asleep in ${w.call} · ${w.wchan || ''}` : '');
             if (!w.available) {
-                txt(this.svg, x0, 180, 'no tasks collector here: waits unknown', 11, C.muted);
+                txt(this.svg, x0, 310, 'no tasks collector here: waits unknown', 11, C.muted);
                 return;
             }
             if (!w.waiting) {
-                txt(this.svg, x0, 180, d.fields.state === 'R' ? 'runnable: on no wait queue' : 'not in a system call the collector saw', 11, C.muted);
+                txt(this.svg, x0, 310, d.fields.state === 'R' ? 'runnable: on no wait queue' : 'not in a system call the collector saw', 11, C.muted);
                 return;
             }
             const object = {
@@ -675,42 +772,43 @@
                 select: 'select · a set of descriptors',
                 pselect6: 'select · a set of descriptors',
             }[w.kind] || (w.fd !== null && w.fd !== undefined ? `fd ${w.fd} · ${clip(w.target, 22)}` : w.call);
-            this.box(1150, 150, 254, 34, { fill: C.panel });
-            txt(this.svg, 1160, 164, 'wait_queue_head', 11, C.muted);
-            txt(this.svg, 1160, 178, clip(object, 34), 11, C.text);
+            this.box(1150, 280, 254, 34, { fill: C.panel });
+            txt(this.svg, 1160, 294, 'wait_queue_head', 11, C.muted);
+            txt(this.svg, 1160, 308, clip(object, 34), 11, C.text);
             const waiters = (w.waiters.includes(d.tid) ? [d.tid, ...w.waiters.filter((t) => t !== d.tid)] : w.waiters).slice(0, 3);
             let x = x0;
             waiters.forEach((tid, i) => {
                 const on = tid === d.tid;
-                this.box(x, 206, 112, 36, { fill: on ? C.accentDim : C.well, stroke: on ? C.accent : C.ink, sw: on ? 1.8 : 1.1 });
-                txt(this.svg, x + 6, 221, 'wait_queue_entry', 11, C.soft);
-                txt(this.svg, x + 6, 235, `tid ${tid}`, 11, C.text);
-                if (on) this.anchors.wait = [x, 224];
-                if (i > 0) this.arrow(`M${x - 18},224 H${x}`, { width: 1.2 });
+                this.box(x, 336, 112, 36, { fill: on ? C.accentDim : C.well, stroke: on ? C.accent : C.ink, sw: on ? 1.8 : 1.1 });
+                txt(this.svg, x + 6, 351, 'wait_queue_entry', 11, C.soft);
+                txt(this.svg, x + 6, 365, `tid ${tid}`, 11, C.text);
+                if (on) this.anchors.wait = [x, 354];
+                if (i > 0) this.arrow(`M${x - 18},354 H${x}`, { width: 1.2 });
                 x += 130;
             });
-            this.arrow(`M1150,167 C1100,167 ${x0 + 56},176 ${x0 + 56},206`, { width: 1.2 });
-            if (w.waiters.length > waiters.length) txt(this.svg, x, 228, `+${w.waiters.length - waiters.length}`, 11, C.muted);
-            this.hit(x0, 120, 504, 130, 'wait');
+            this.arrow(`M1150,297 C1100,297 ${x0 + 56},306 ${x0 + 56},336`, { width: 1.2 });
+            if (w.waiters.length > waiters.length) txt(this.svg, x, 358, `+${w.waiters.length - waiters.length}`, 11, C.muted);
+            this.hit(x0, 250, 474, 130, 'wait');
             waiters.forEach((tid, i) => {
-                if (tid !== d.tid) this.follow(x0 + i * 130, 206, 112, 36, 'wait', d.pid, tid, 'entry.next->private');
+                if (tid !== d.tid) this.follow(x0 + i * 130, 336, 112, 36, 'wait', d.pid, tid, 'entry.next->private');
             });
         }
 
         drawRunQueue(d) {
             const q = d.runqueue || {};
-            const x0 = 900;
+            const x0 = 930;
+            const Y = 466;
             const unit = q.cgroup ? clip(q.cgroup.split('/').filter(Boolean).pop() || '/', 30) : '';
-            this.title(x0, 288, 'run queue', q.available && q.seen ? `${q.policy} · cfs_rq of ${unit} · rb-tree by ${q.key}` : '');
+            this.title(x0, Y - 48, 'run queue', q.available && q.seen ? `${q.policy} · cfs_rq of ${unit} · rb-tree by ${q.key}` : '');
             if (!q.available || !q.seen) {
-                txt(this.svg, x0, 324, q.available ? 'not in the scheduler snapshot' : 'no scheduler collector here', 11, C.muted);
+                txt(this.svg, x0, Y - 12, q.available ? 'not in the scheduler snapshot' : 'no scheduler collector here', 11, C.muted);
                 return;
             }
             const queued = q.state === 'R' && !q.current;
-            this.box(x0, 318, 112, 36, { fill: q.state === 'R' ? C.accentDim : C.well, stroke: q.state === 'R' ? C.accent : C.ink, sw: 1.4 });
-            txt(this.svg, x0 + 8, 333, 'se.run_node', 11, C.text);
-            txt(this.svg, x0 + 8, 347, q.current ? 'running: curr' : (queued ? 'queued: in tree' : 'asleep: no node'), 11, C.soft);
-            this.anchors.rq = [x0, 336];
+            this.box(x0, Y - 18, 112, 36, { fill: q.state === 'R' ? C.accentDim : C.well, stroke: q.state === 'R' ? C.accent : C.ink, sw: 1.4 });
+            txt(this.svg, x0 + 8, Y - 3, 'se.run_node', 11, C.text);
+            txt(this.svg, x0 + 8, Y + 11, q.current ? 'running: curr' : (queued ? 'queued: in tree' : 'asleep: no node'), 11, C.soft);
+            this.anchors.rq = [x0, Y];
 
             const nodes = q.queued.slice(0, 7);
             const place = [];
@@ -718,19 +816,20 @@
                 if (lo > hi) return null;
                 const mid = Math.floor((lo + hi) / 2);
                 const x = (xl + xr) / 2;
-                const me = { row: nodes[mid], x, y: 336 + depth * 36, kids: [] };
+                const me = { row: nodes[mid], x, y: Y + depth * 36, kids: [] };
                 place.push(me);
                 const l = build(lo, mid - 1, depth + 1, xl, x);
                 const r = build(mid + 1, hi, depth + 1, x, xr);
                 [l, r].forEach((k) => { if (k) me.kids.push(k); });
                 return me;
             };
-            const root = build(0, nodes.length - 1, 0, 1094, 1294);
-            txt(this.svg, 1070, 340, 'rb_root', 11, C.muted, 'end');
+            const root = build(0, nodes.length - 1, 0, 1110, 1294);
+            txt(this.svg, x0 + 122, Y - 8, 'rb_root', 11, C.muted);
             if (!root) {
-                txt(this.svg, 1078, 340, '→ NULL: none of its cgroup queued', 11, C.soft);
+                this.arrow(`M${x0 + 113},${Y} H${x0 + 160}`, { width: 1.1 });
+                txt(this.svg, x0 + 166, Y + 4, 'NULL: none of its cgroup queued', 11, C.soft);
             } else {
-                this.arrow(`M1074,336 H${root.x - 11}`, { width: 1.1 });
+                this.arrow(`M${x0 + 113},${Y} H${root.x - 11}`, { width: 1.1 });
                 place.forEach((p) => p.kids.forEach((k) => el(this.svg, 'line', {
                     x1: p.x, y1: p.y, x2: k.x, y2: k.y, stroke: C.ink, 'stroke-width': 1.1,
                 })));
@@ -745,23 +844,23 @@
                         .forEach(([k, v]) => label.setAttribute(k, v));
                 });
             }
-            this.box(1310, 324, 94, 24, { fill: q.current ? C.accentDim : C.panel, stroke: q.current ? C.accent : C.faint });
-            txt(this.svg, 1357, 340, 'curr', 11, C.soft, 'middle');
+            this.box(1316, Y - 12, 88, 24, { fill: q.current ? C.accentDim : C.panel, stroke: q.current ? C.accent : C.faint });
+            txt(this.svg, 1360, Y + 4, 'curr', 11, C.soft, 'middle');
             const curr = q.current ? 'this thread' : (q.curr ? clip(q.curr.comm, 12) : '');
-            txt(this.svg, 1357, 364, curr, 11, C.muted, 'middle');
-            this.hit(x0, 276, 504, 156, 'se');
+            txt(this.svg, 1360, Y + 28, curr, 11, C.muted, 'middle');
+            this.hit(x0, Y - 60, 474, 160, 'se');
             place.forEach((p) => {
                 if (!p.row.self) this.follow(p.x - 12, p.y - 12, 24, 24, 'se', null, p.row.tid, 'se.cfs_rq->tasks_timeline');
             });
-            if (q.curr && !q.current) this.follow(1310, 324, 94, 24, 'se', null, q.curr.tid, 'se.cfs_rq->curr');
+            if (q.curr && !q.current) this.follow(1316, Y - 12, 88, 24, 'se', null, q.curr.tid, 'se.cfs_rq->curr');
         }
 
         drawIdr(d) {
             const path = d.pid_tree.path;
-            const x0 = 900;
+            const x0 = 930;
             const cx0 = 1020;
-            this.title(cx0, 444, 'PID lookup · the pid namespace\'s IDR', 'a radix tree: 64 slots a node, 6 bits of the PID a level');
-            const top = 498;
+            this.title(cx0, 588, 'PID lookup · the pid namespace\'s IDR', 'a radix tree: 64 slots a node, 6 bits of the PID a level');
+            const top = 642;
             const gap = Math.min(44, 132 / Math.max(1, path.length - 1));
             path.forEach((level, k) => {
                 const y = top + k * gap;
@@ -789,47 +888,44 @@
             const last = path[path.length - 1];
             const ly = top + (path.length - 1) * gap;
             const py = ly - 4;
-            this.box(x0, py, 104, 36, { fill: C.accentDim, stroke: C.accent, sw: 1.6 });
+            this.box(x0, py, 84, 36, { fill: C.accentDim, stroke: C.accent, sw: 1.6 });
             txt(this.svg, x0 + 8, py + 15, 'struct pid', 11, C.text);
             txt(this.svg, x0 + 8, py + 29, `nr ${d.tid}`, 11, C.soft);
             const sx = cx0 + last.slot * 6 + 2;
-            this.arrow(`M${sx},${ly + 14} V${ly + 24} H${x0 + 105}`, { width: 1.1, color: C.accent });
+            this.arrow(`M${sx},${ly + 14} V${ly + 24} H${x0 + 85}`, { width: 1.1, color: C.accent });
             this.anchors.idr = [x0 + 40, py];
-            this.hit(cx0, 430, 384, 210, 'thread_pid');
+            this.hit(cx0, top - 68, 384, 210, 'thread_pid');
         }
 
         drawShared(d) {
             const s = d.shared;
             const n = d.threads_total;
-            txt(this.svg, 30, BOX_Y + 104, n > 1
-                ? `shared: the same objects for all ${n} threads · every thread's task_struct points here`
-                : 'separate objects the task points to', 11, C.muted);
+            txt(this.svg, SHARED[2].x, WALL_Y - 8, n > 1 ? `shared · one of each for all ${group(n)} threads` : 'the objects the task points to', 11, C.muted);
             const ns = s.nsproxy || [];
             const own = ns.filter((x) => !x.host);
             const lines = {
-                mm: s.mm ? [`${bytes(s.mm.vm_kib)} mapped`, `${bytes(s.mm.rss_kib)} in RAM`] : ['none: a kernel thread', 'borrows active_mm'],
+                mm: s.mm ? [`${bytes(s.mm.vm_kib)} mapped`, `${bytes(s.mm.rss_kib)} in RAM`] : ['none: kthread', 'uses active_mm'],
                 cred: [`uid ${s.cred.uid ?? '?'}`, `gid ${s.cred.gid ?? '?'}`, `${s.cred.caps ?? '?'} capabilities`],
                 fs: ['root, cwd', `umask ${s.fs.umask ?? '?'}`],
-                files: s.files ? [`${group(s.files.total)} open`, clip(Object.entries(s.files.by).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => `${k} ${v}`).join(' · '), 26)] : ['count unknown'],
-                nsproxy: !ns.length ? ['unknown'] : (own.length ? [`own ${own.map((x) => x.type).join(', ')}`, `rest as PID 1`] : [`all ${ns.length} as PID 1`, 'not in a container']),
+                files: s.files ? [`${group(s.files.total)} open`, Object.entries(s.files.by).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => `${k} ${v}`).join(' · ')] : ['count unknown'],
+                nsproxy: !ns.length ? ['unknown'] : (own.length ? [`own ${own.map((x) => x.type).join(', ')}`, 'rest as PID 1'] : [`all ${ns.length} as PID 1`, 'no container']),
                 signal: [`${group(s.signal.threads)} threads`, `queued ${s.signal.sigq ?? '?'}`],
-                sighand: [`${s.sighand.caught ?? '?'} handlers of 64`, `${s.sighand.ignored ?? '?'} ignored`],
+                sighand: [`handlers ${s.sighand.caught ?? '?'}/64`, `${s.sighand.ignored ?? '?'} ignored`],
             };
-            SHARED.forEach((b, i) => {
-                const x = boxX(i);
+            SHARED.forEach((b) => {
                 const none = b.key === 'mm' && !s.mm;
-                const frame = this.box(x, BOX_Y, BOX_W, 84, { fill: none ? C.panel : C.well, stroke: none ? C.faint : C.ink });
+                const frame = this.box(b.x, WALL_Y, WALL_W, WALL_H, { fill: C.panel, stroke: none ? C.faint : C.muted2, sw: 1 });
                 if (none) frame.setAttribute('stroke-dasharray', '5 4');
-                txt(this.svg, x + 10, BOX_Y + 18, b.title, 12, none ? C.muted : C.text);
-                (lines[b.key] || []).forEach((ln, j) => txt(this.svg, x + 10, BOX_Y + 38 + j * 16, ln, 11, C.soft));
-                this.hit(x, BOX_Y, BOX_W, 84, b.key);
+                txt(this.svg, b.x + 8, WALL_Y + 17, b.title, 11, none ? C.muted : C.text);
+                (lines[b.key] || []).forEach((ln, j) => txt(this.svg, b.x + 8, WALL_Y + 35 + j * 15, clip(ln, 14), 11, C.soft));
+                this.hit(b.x, WALL_Y, WALL_W, WALL_H, b.key);
             });
         }
 
         drawPointers(d) {
             const L = BX;
             const R = BX + BW;
-            // left: the ring, the family, the thread group
+            // left: the ring, the family
             if (this.anchors.ring) {
                 const [x, y] = this.anchors.ring;
                 this.arrow(`M${L},${rowY(5)} C${L - 120},${rowY(5)} ${x + 80},${y} ${x + 9},${y}`, { color: C.accent });
@@ -839,11 +935,11 @@
                 el(this.svg, 'path', { d: `M${L},${rowY(8)} H${L - 8} V${rowY(10)} H${L}`, stroke: C.ink, 'stroke-width': 1.4, fill: 'none' });
                 this.arrow(`M${L - 8},${rowY(9)} C${L - 70},${rowY(9)} ${x + 60},${y} ${x + 2},${y}`, { color: C.accent });
             }
+            // right: the next thread behind, the wait entry, the run queue, the IDR
             if (this.anchors.thread) {
                 const [x, y] = this.anchors.thread;
-                this.arrow(`M${L},${rowY(13)} H${L - 10} V${y - 12} H${x} V${y - 2}`, { color: C.accent });
+                this.arrow(`M${R},${rowY(13)} H${R + 6} V${y} H${x + 2}`, { color: C.accent });
             }
-            // right: the wait entry, the run queue, the IDR
             if (this.anchors.wait) {
                 const [x, y] = this.anchors.wait;
                 this.arrow(`M${R},${rowY(1)} C${R + 30},${rowY(1)} ${x - 30},${y + 8} ${x - 1},${y + 8}`);
@@ -857,17 +953,15 @@
                 const [x, y] = this.anchors.idr;
                 this.arrow(`M${R},${rowY(12)} C${R + 40},${rowY(12)} ${x},${y - 90} ${x},${y - 1}`, { color: C.accent });
             }
-            // down: the shared objects, each along its own lane
-            SHARED.forEach((b, i) => {
-                const left = b.lane < BX;
-                const from = left ? L : R;
+            // back: the shared objects on the far wall, each along its own lane
+            SHARED.forEach((b) => {
+                const from = b.lane < BX ? L : R;
                 const y = rowY(b.row);
                 if (b.key === 'mm' && !d.shared.mm) {
                     el(this.svg, 'path', { d: `M${from},${y} H${from - 16} M${from - 16},${y - 6} V${y + 6}`, stroke: C.ink, 'stroke-width': 1.6, fill: 'none' });
                     return;
                 }
-                const bx = boxX(i) + BOX_W / 2;
-                this.arrow(`M${from},${y} H${b.lane} V${b.bus} H${bx} V${BOX_Y - 1}`);
+                this.arrow(`M${from},${y} H${b.lane} V${b.turn} H${b.x + WALL_W / 2} V${WALL_Y + WALL_H + 1}`);
             });
         }
 
@@ -937,7 +1031,7 @@
         { name: 'group_leader', value: (d) => `${d.pid}`, go: (d) => (d.tid !== d.pid ? to(d.pid, d.pid, '->group_leader') : null) },
         { name: 'thread_pid', value: () => 'struct pid', side: 'right' },
         {
-            name: 'thread_node', value: (d) => `${group(d.threads_total)} threads`, side: 'left',
+            name: 'thread_node', value: (d) => `${group(d.threads_total)} threads`, side: 'right',
             go: (d) => {
                 const next = d.threads[d.threads.findIndex((t) => t.tid === d.tid) + 1];
                 return next ? to(d.pid, next.tid, '->thread_node.next') : null;

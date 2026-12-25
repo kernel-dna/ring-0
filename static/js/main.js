@@ -46,6 +46,26 @@ function isKernelAtlasMode() {
     return Boolean(window.KernelAtlasPoc && window.KernelAtlasPoc.isEnabled());
 }
 
+// A phone opens on one strand of Kernel DNA, the life of systemd: the desktop
+// composition scaled down to a phone told no one what they were looking at.
+let phoneDna = null;
+function phoneDnaLayout() {
+    return Boolean(phoneDna) && isMobileLayout() && !isKernelAtlasMode();
+}
+
+function mountPhoneDna() {
+    if (typeof KernelDNAVisualization === 'undefined' || !isMobileLayout() || isKernelAtlasMode()) return;
+    const viz = new KernelDNAVisualization({ phone: true });
+    if (!viz.init()) return;
+    phoneDna = viz;
+    viz.activate({ open: 'systemd' }).then((shown) => {
+        if (shown !== false) return;
+        phoneDna = null;
+        draw();
+        if (window.KernelTape) window.KernelTape.start();
+    });
+}
+
 function syncRealtimeFeedsForViewport() {
     const mobile = isMobileLayout() && !isKernelAtlasMode();
     if (connectionsManager) {
@@ -102,6 +122,7 @@ function initApp() {
         console.error('❌ KernelContextMenu class not found!');
     }
     
+    mountPhoneDna();
     // Draw main interface FIRST
     draw();
     
@@ -159,6 +180,7 @@ function setupEventListeners() {
         resizeTimeout = setTimeout(() => {
             syncRealtimeFeedsForViewport();
             draw();
+            if (phoneDnaLayout()) return;
             // draw() rebuilds the svg. On a phone the flow circuit is the
             // default screen; elsewhere an open circuit is laid out again.
             callModuleFunction('KernelThroughputCircuit', 'syncToViewport', []);
@@ -196,6 +218,13 @@ function draw() {
     const centerX = width / 2;
     const centerY = height / 2;
     const mobileLayout = isMobileLayout();
+
+    // the phone's strand covers the page; a screen grown past a phone's has the desktop page
+    // start over, its feeds and tape never having been started
+    if (phoneDna) {
+        if (!mobileLayout) window.location.reload();
+        return;
+    }
 
     // Skip drawing if Matrix View is active to prevent elements from appearing above it
     if (!mobileLayout && window.kernelContextMenu && (

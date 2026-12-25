@@ -34,7 +34,7 @@ PF_KTHREAD = 0x00200000
 XA_CHUNK_SHIFT = 6
 PICKER_MAX = 6
 CHILDREN_MAX = 6
-THREADS_MAX = 8
+THREADS_MAX = 72
 # THREAD_SIZE: the kernel stack every task has of its own
 KERNEL_STACK = {"x86_64": 16384, "aarch64": 16384}
 # What the kernel answers this worker about the open thread, in the order the page draws it.
@@ -421,9 +421,9 @@ def describe(pid=None, tid=None, now=None):
     uid = (lead_status.get("Uid") or "").split()
     gid = (lead_status.get("Gid") or "").split()
     all_ids = [t["tid"] for p in procs.values() for t in p["tasks"]]
-    # a window of the thread list that keeps the open thread in its first row of four
+    # a window of the thread list with the open thread in its middle
     at = tids.index(tid)
-    threads_from = 0 if at < 4 else at - 1
+    threads_from = max(0, min(at - THREADS_MAX // 2, len(tids) - THREADS_MAX))
 
     return {
         "now": round(now, 3),

@@ -2060,7 +2060,11 @@
     };
     window.KernelTape = api;
 
+    // A phone showing Kernel DNA has no hero for the tape to dock under; main.js starts it if
+    // that strand cannot be shown after all.
+    api.start = start;
     function start() {
+        if (state.timer || (typeof phoneDnaLayout === 'function' && phoneDnaLayout())) return;
         injectStyles();
         buildDom();
         // Desktop hides it behind the ACTIVITY pill; mobile shows it outright.

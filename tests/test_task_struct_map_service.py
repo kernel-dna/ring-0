@@ -103,16 +103,19 @@ def test_namespaces_say_whether_pid_1s_are_shared():
                                        {"type": "net", "count": 3, "host": True}]
 
 
-def test_describe_shows_a_window_of_the_thread_list_with_the_open_thread_in_its_first_row(tmp_path, monkeypatch):
+def test_describe_shows_a_window_of_the_thread_list_around_the_open_thread(tmp_path, monkeypatch):
     rows = [(1, 1, _line(1, "systemd", ppid=0, start=1))]
     rows += [(500, tid, _line(tid, "app", start=300 + tid)) for tid in range(500, 512)]
     monkeypatch.setattr(svc, "PROC", str(_proc(tmp_path, rows)))
+    monkeypatch.setattr(svc, "THREADS_MAX", 8)
     for name in ("TASKS_SNAPSHOT", "SCHED_SNAPSHOT", "FDS_SNAPSHOT", "ISOLATION_SNAPSHOT", "SLAB_SNAPSHOT"):
         monkeypatch.setattr(svc, name, str(tmp_path / "missing.json"))
     early = svc.describe(pid=500, tid=502)
     assert early["threads_from"] == 0 and [t["tid"] for t in early["threads"]] == list(range(500, 508))
+    middle = svc.describe(pid=500, tid=506)
+    assert middle["threads_from"] == 2 and [t["tid"] for t in middle["threads"]] == list(range(502, 510))
     late = svc.describe(pid=500, tid=509)
-    assert late["threads_from"] == 8 and [t["tid"] for t in late["threads"]] == [508, 509, 510, 511]
+    assert late["threads_from"] == 4 and [t["tid"] for t in late["threads"]] == list(range(504, 512))
     assert late["threads_total"] == 12
     # a thread asked for by its own number alone opens in its process
     by_tid = svc.describe(tid=509)

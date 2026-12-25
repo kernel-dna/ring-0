@@ -7,7 +7,14 @@ debugLog('🧬 kernel-dna.js v39: THREE available:', typeof THREE);
 debugLog('🧬 kernel-dna.js v39: Browser:', navigator.userAgent);
 
 class KernelDNAVisualization {
-    constructor() {
+    // phone: the main page on a phone, one life's strand under a few lines saying what it is;
+    // no panels, and nothing read for them
+    constructor({ phone = false } = {}) {
+        this.phone = phone;
+        if (phone) {
+            this._HELIX = { ...this._HELIX, r: this._PHONE.r };
+            this._LIFE_LABEL_X = this._PHONE.labelX;
+        }
         this.scene = null;
         this.camera = null;
         this.renderer = null;
@@ -276,7 +283,7 @@ class KernelDNAVisualization {
             console.error('❌ WebGL is not supported in this browser');
             console.error('❌ Browser:', navigator.userAgent);
             console.error('❌ Canvas context test failed');
-            alert('WebGL не поддерживается в этом браузере. Kernel DNA view требует WebGL для работы.\n\nПроверьте:\n1. Включено ли аппаратное ускорение в настройках браузера\n2. Обновлены ли драйверы видеокарты\n3. Поддерживает ли ваша видеокарта WebGL');
+            if (!this.phone) alert('WebGL не поддерживается в этом браузере. Kernel DNA view требует WebGL для работы.\n\nПроверьте:\n1. Включено ли аппаратное ускорение в настройках браузера\n2. Обновлены ли драйверы видеокарты\n3. Поддерживает ли ваша видеокарта WebGL');
             this.container.style.display = 'none';
             return false; // Return false to indicate failure
         }
@@ -321,7 +328,7 @@ class KernelDNAVisualization {
                 WebGLRenderer: typeof THREE?.WebGLRenderer,
                 browser: navigator.userAgent
             });
-            alert('Ошибка создания WebGL рендерера: ' + error.message + '\nПроверьте консоль для деталей.');
+            if (!this.phone) alert('Ошибка создания WebGL рендерера: ' + error.message + '\nПроверьте консоль для деталей.');
             this.container.style.display = 'none';
             return false; // Return false to indicate failure
         }
@@ -339,6 +346,8 @@ class KernelDNAVisualization {
             font-family: 'Share Tech Mono', monospace;
             font-size: 11px;
             padding: 8px 12px;
+            max-width: calc(100vw - 16px);
+            box-sizing: border-box;
             pointer-events: none;
             z-index: 1002;
             display: none;
@@ -367,7 +376,8 @@ class KernelDNAVisualization {
         this.scene.add(ambientLight);
         
         // Add exit button
-        this.addExitButton();
+        if (!this.phone) this.addExitButton();
+        else this._phoneFrame();
         
         this.container.classList.add('kernel-dna-ux');
         this._ensureUxStyles();
@@ -1164,7 +1174,7 @@ class KernelDNAVisualization {
     // whether the panels of this timeline mode are up, so that a refresh can leave them be
     _timelinePanelsUp(mode) {
         const info = this.container.querySelector('.dna-timeline-info');
-        return !!info && info.dataset.mode === mode && !!this.container.querySelector('.dna-process-selector');
+        return !!info && info.dataset.mode === mode && (this.phone || !!this.container.querySelector('.dna-process-selector'));
     }
 
     async _drawTimeline(gen, refresh) {
@@ -1207,10 +1217,17 @@ class KernelDNAVisualization {
     // quiet stretch reads longer, yet cannot squeeze a busy second's marks into one.
     _LIFE_STEP = { min: 1, perLog: 0.35 };
     _LIFE_CAMERA = { x: 0, y: 1.6, z: 18, lookY: 0.4 };
+    // the two columns of labels stand this far either side of the strand's axis
+    _LIFE_LABEL_X = 2.35;
+    // A phone's strand is narrower and stands left of centre, so the column of calls right of
+    // it has the room; the clock column keeps stampW px and edge px from the screen's edge.
+    // Until they are laid out the lines above take infoH px and the legend with the note
+    // take noteH; the strand keeps margin px from both.
+    _PHONE = { r: 1.4, labelX: 1.75, stampW: 60, edge: 8, gapPx: 14, infoH: 72, noteH: 68, margin: 16 };
     // world units between two labelled points; a nearer point keeps its pair and its hover
     _LIFE_LABEL_GAP = 0.34;
     // the HUD panels a label right of the strand may run into
-    _LIFE_LABEL_PANELS = '.dna-process-selector, .dna-timeline-info, .dna-legend, .dna-lineage, .dna-profile, .dna-fingerprint, .dna-drift-indicator';
+    _LIFE_LABEL_PANELS = '.dna-process-selector, .dna-timeline-info, .dna-legend, .dna-lineage, .dna-profile, .dna-fingerprint, .dna-drift-indicator, .dna-phone-legend, .dna-phone-note';
     // an open life's strand runs this far past now, fading
     _LIFE_TIP = 0.8;
     // radians a second the helix turns about its axis; a hovered bead holds it still
@@ -1440,16 +1457,17 @@ class KernelDNAVisualization {
         const twin = this.lifeTwin;
         const labelled = points.filter(p => p.labelled);
         const ends = new Float32Array(labelled.length * 6);
+        const labelX = this._LIFE_LABEL_X;
         labelled.forEach((p, i) => {
             const anchor = new THREE.Object3D();
-            anchor.position.set(2.35, p.y, 0);
+            anchor.position.set(labelX, p.y, 0);
             still.add(anchor);
             p.leader = i;
-            ends.set([0, p.y, 0, 2.28, p.y, 0], i * 6);
+            ends.set([0, p.y, 0, labelX - 0.07, p.y, 0], i * 6);
             p.nodes = [this._pinLifeLabel(anchor, p.look.text, p.look.textColor || p.look.color, 'start', p.look.tail), null];
             if (twin) return;
             const stamp = new THREE.Object3D();
-            stamp.position.set(-2.35, p.y, 0);
+            stamp.position.set(-labelX, p.y, 0);
             still.add(stamp);
             p.nodes[1] = this._pinLifeLabel(stamp, p.stamp, '#6B7076', 'end');
         });
@@ -1577,7 +1595,8 @@ class KernelDNAVisualization {
     // the time since the stamp above when the clock would repeat.
     _labelLifePoints(points) {
         const chosen = [];
-        const fits = p => chosen.every(c => Math.abs(c.y - p.y) >= this._LIFE_LABEL_GAP);
+        const gap = this.phoneLabelGap || this._LIFE_LABEL_GAP;
+        const fits = p => chosen.every(c => Math.abs(c.y - p.y) >= gap);
         const rank = p => (p.kind === 'mark' ? (['exec', 'uid', 'gid', 'caps', 'signal', 'denied', 'mutation'].includes(p.mark.k) ? 1 : 2)
             : p.kind === 'live' ? (p.live.late || p.live.refused || p.live.yours || this._epiText(p.live) ? 1 : 2)
             : (p.kind === 'birth' || p.kind === 'end' || p.kind === 'now' ? 0 : 1));
@@ -1589,7 +1608,7 @@ class KernelDNAVisualization {
         }));
         let last = null;
         points.filter(p => p.labelled).forEach(p => {
-            const clock = this._lifeClock(p.t);
+            const clock = this._lifeClock(p.t, this.phone);
             p.stamp = last && clock === last.clock ? `+${this._lifeSpan(p.t - last.t)}` : clock;
             last = { clock, t: p.t };
         });
@@ -1605,19 +1624,41 @@ class KernelDNAVisualization {
         return node;
     }
 
-    // short of room the text ends in an ellipsis; the tail, a count, stays whole
+    // short of room the text ends in an ellipsis; the tail, a count, stays whole.
+    // A phone keeps the full words here and fits them later, without an ellipsis.
     _lifeText(node, text, tail) {
         const body = document.createElement('span');
         body.textContent = text;
+        if (this.phone) node.dataset.full = text;
         node.replaceChildren(body, tail || '');
     }
 
+    // Whole words, the count kept. A name that does not fit is dropped from the end;
+    // a fork drops its pid before the verb. The label never ends in an ellipsis.
+    _phoneFit(text, tail, maxPx) {
+        if (!this._fitCtx) this._fitCtx = document.createElement('canvas').getContext('2d');
+        const ctx = this._fitCtx;
+        ctx.font = '10px "Share Tech Mono", monospace';
+        const width = s => {
+            const t = `${s}${tail || ''}`;
+            return ctx.measureText(t).width + Math.max(0, t.length - 1) * 0.3;
+        };
+        if (width(text) <= maxPx) return text;
+        if (text.startsWith('followed live')) return width('followed live') <= maxPx ? 'followed live' : 'followed';
+        const bare = text.replace(/\s*→\s*pid\s+\S+\s*$/, '').replace(/^yours · /, '');
+        if (bare !== text && width(bare) <= maxPx) return bare;
+        const words = bare.split(/\s+/).filter(Boolean);
+        while (words.length > 1 && width(words.join(' ')) > maxPx) words.pop();
+        while (words.length > 1 && /^(→|←|·)$/.test(words[words.length - 1])) words.pop();
+        return words.join(' ') || text;
+    }
+
     // where a label right of the strand stops: the first panel across its line, or across the gap
-    // between two panels of a column
+    // between two panels of a column, or the screen's edge
     _labelRoom(panels, left, y) {
         const edge = panels.filter(r => r.top <= y + 24 && r.bottom >= y - 24 && r.left > left)
-            .reduce((a, r) => Math.min(a, r.left), Infinity);
-        return Number.isFinite(edge) ? `${Math.max(edge - left - 8, 48)}px` : '';
+            .reduce((a, r) => Math.min(a, r.left - 8), window.innerWidth - 10);
+        return `${Math.max(edge - left, 48)}px`;
     }
 
     // what a refresh must redraw the strand for
@@ -1668,7 +1709,7 @@ class KernelDNAVisualization {
                 textColor: epi ? '#E6C15A' : k.late || k.refused || k.yours ? '#D0D3D6' : null,
             };
         }
-        if (p.kind === 'now') return { color: '#58b6d8', dashed: true, text: `now · alive ${lived(p.t)}` };
+        if (p.kind === 'now') return { color: '#58b6d8', dashed: true, text: this.phone ? 'now' : `now · alive ${lived(p.t)}` };
         if (p.kind === 'end') {
             const e = life.end;
             const loud = e.oom || e.core || (e.signal && !this._CALM_SIGNALS.includes(e.signal));
@@ -1775,12 +1816,14 @@ class KernelDNAVisualization {
         return `${Math.floor(s / 86400)}d`;
     }
 
-    _lifeClock(t) {
+    // short: another day's time as its date alone, for a column as wide as a clock
+    _lifeClock(t, short = false) {
         if (t == null) return '?';
         const at = new Date(t * 1000);
         const clock = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
         if (at.toDateString() === new Date().toDateString()) return clock;
-        return `${at.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${clock}`;
+        const date = at.toLocaleDateString([], { day: 'numeric', month: 'short' });
+        return short ? date : `${date} ${clock}`;
     }
 
     _html(text) {
@@ -2921,7 +2964,7 @@ class KernelDNAVisualization {
     _kindText(kind, short) {
         if (kind.other) return `other turns ×${kind.n}`;
         let names = this._kindNames(kind);
-        if (short && names.length > 3) names = [names[0], names[1], '…', names[names.length - 1]];
+        if (short && !this.phone && names.length > 3) names = [names[0], names[1], '…', names[names.length - 1]];
         const body = names.join(' ');
         if (short) return body || kind.head;
         return `${kind.head ? `${kind.head}${body ? ' → ' : ''}` : '… '}${body}`;
@@ -3349,7 +3392,8 @@ class KernelDNAVisualization {
     _fillLifeInfo() {
         const info = this.container.querySelector('.dna-timeline-info');
         if (!info) return;
-        window.setSafeHtml(info, this._lifeInfoHtml());
+        window.setSafeHtml(info, this.phone ? this._phoneInfoHtml() : this._lifeInfoHtml());
+        if (this.phone) this._phoneFrame();
         const link = info.querySelector('.dna-life-parent');
         const parent = this.lifeData && this.lifeData.life && this.lifeData.life.parent;
         if (link && parent) {
@@ -3373,11 +3417,16 @@ class KernelDNAVisualization {
 
     async addLifeLabels() {
         const gen = this.renderGen;
-        const oldLabels = this.container.querySelectorAll('.dna-title, .dna-timeline-subtitle, .dna-legend, .dna-dev-label, .dna-timeline-info, .dna-life-trace, .dna-process-selector, .dna-window-selector');
+        const oldLabels = this.container.querySelectorAll('.dna-title, .dna-timeline-subtitle, .dna-legend, .dna-dev-label, .dna-timeline-info, .dna-life-trace, .dna-process-selector, .dna-window-selector, .dna-phone-note, .dna-phone-legend, .dna-phone-pick');
         oldLabels.forEach(label => label.remove());
+        this._phonePick = null;
         // the main view's strip and karyotype are the units', not one life's
         if (this.seqPanel) this.seqPanel.style.display = 'none';
         this._syncKaryotype();
+        if (this.phone) {
+            this._addPhoneLabels();
+            return;
+        }
 
         const titleDiv = document.createElement('div');
         titleDiv.className = 'dna-title';
@@ -3430,6 +3479,19 @@ class KernelDNAVisualization {
             z-index: 1001;
         `;
         this.container.appendChild(legendDiv);
+        const traceDiv = this._addTracePanel();
+        const driftNew = !this.container.querySelector('.dna-drift-indicator');
+        const { driftEl } = this._ensureColumn(legendDiv);
+        this._fillLifeInfo();
+
+        await this.addProcessSelector();
+        if (gen !== this.renderGen) return;
+        this._syncLineage();
+        const selectorEl = this.container.querySelector('.dna-process-selector');
+        this._applyStaggeredReveal([titleDiv, sub, devLabel, selectorEl, infoDiv, legendDiv, traceDiv, driftNew && driftEl]);
+    }
+
+    _addTracePanel() {
         this._ensureTraceStyles();
         const traceDiv = document.createElement('div');
         traceDiv.className = 'dna-life-trace';
@@ -3442,13 +3504,193 @@ class KernelDNAVisualization {
             <div class="dna-trace-list"></div>
         `);
         this.container.appendChild(traceDiv);
-        this._fillLifeInfo();
+        return traceDiv;
+    }
 
-        await this.addProcessSelector();
-        if (gen !== this.renderGen) return;
-        this._syncLineage();
-        const selectorEl = this.container.querySelector('.dna-process-selector');
-        this._applyStaggeredReveal([titleDiv, sub, devLabel, selectorEl, infoDiv, legendDiv, traceDiv]);
+    // A phone has the strand and a few lines above it saying what it is. Its TRACE is kept out
+    // of sight, not hidden: the follow that feeds it draws the strand's tip, and stops for a
+    // hidden one.
+    _addPhoneLabels() {
+        this._ensureProcStyles();
+        const info = document.createElement('div');
+        info.className = 'dna-timeline-info';
+        info.dataset.mode = 'life';
+        info.style.cssText = `
+            position: absolute;
+            top: calc(12px + env(safe-area-inset-top));
+            left: 14px;
+            right: 14px;
+            z-index: 1001;
+            pointer-events: none;
+        `;
+        info.addEventListener('click', (e) => {
+            if (e.target.closest('.dna-phone-who')) this._openPhonePicker();
+        });
+        this.container.appendChild(info);
+        this._addPhonePicker();
+        this._addTracePanel().style.display = 'none';
+        const legend = document.createElement('div');
+        legend.className = 'dna-phone-legend';
+        legend.style.cssText = `
+            position: absolute;
+            bottom: calc(42px + env(safe-area-inset-bottom));
+            left: 14px;
+            right: 14px;
+            z-index: 1001;
+            pointer-events: none;
+            display: flex;
+            gap: 14px;
+            color: #8A8F95;
+            font-family: 'Share Tech Mono', monospace;
+            font-size: 10px;
+            line-height: 14px;
+            letter-spacing: 0.4px;
+        `;
+        const mark = (color, name) => `<span style="display:flex;align-items:center;gap:5px;"><i style="width:6px;height:6px;border-radius:50%;background:${color};display:inline-block;"></i>${name}</span>`;
+        window.setSafeHtml(legend, mark('#67c8e0', 'network') + mark('#e8a84a', 'process') + mark('#8a8f95', 'call'));
+        this.container.appendChild(legend);
+        const note = document.createElement('div');
+        note.className = 'dna-phone-note';
+        note.textContent = 'designed for desktop';
+        note.style.cssText = `
+            position: absolute;
+            bottom: calc(10px + env(safe-area-inset-bottom));
+            left: 14px;
+            right: 14px;
+            z-index: 1001;
+            pointer-events: none;
+            color: #58b6d8;
+            font-family: 'Share Tech Mono', monospace;
+            font-size: 11px;
+            line-height: 15px;
+            padding-top: 8px;
+            border-top: 1px solid rgba(160, 170, 190, 0.22);
+        `;
+        this.container.appendChild(note);
+        this._fillLifeInfo();
+        this._applyStaggeredReveal([info, legend, note]);
+    }
+
+    // the phone header: the strand's name, that it is live, and the one process on it
+    _phoneInfoHtml() {
+        const data = this.lifeData || {};
+        const life = data.life;
+        const who = !life ? this._html(data.error || 'no life to show')
+            : `<span style="color:#58b6d8">${this._html(life.name)}</span> · ${this._html(life.pid)} · ${life.end
+                ? `ended ${this._html(this._lifeClock(life.end.t))}` : this._html(this._lifeSpan(data.now - life.born))}`;
+        return `
+            <div style="font-family: 'Share Tech Mono', monospace;">
+                <div style="display:flex; justify-content:space-between; align-items:baseline; gap:12px;">
+                    <span style="font-size:16px; letter-spacing:1.6px; color:#e6e8ea; line-height:20px;">KERNEL DNA</span>
+                    <span style="font-size:11px; letter-spacing:1.4px; color:#58b6d8;"><span style="display:inline-block;width:5px;height:5px;border-radius:50%;background:#58b6d8;margin-right:6px;vertical-align:1px;"></span>LIVE</span>
+                </div>
+                <div style="height:1px; background:rgba(160,170,190,.22); margin:8px 0;"></div>
+                <div class="dna-phone-who" style="font-size:11px; line-height:15px; color:#8A8F95; cursor:pointer; pointer-events:auto; padding:10px 0 6px; margin:-4px 0 -6px;">${who}</div>
+            </div>
+        `;
+    }
+
+    // The phone strand opens on one process. The line under the title opens the list;
+    // a row switches the strand. There is no whole-kernel view on a phone, so the list
+    // has no way back to one.
+    _addPhonePicker() {
+        if (this.container.querySelector('.dna-phone-pick')) return;
+        const pick = document.createElement('div');
+        pick.className = 'dna-phone-pick';
+        // [hidden] loses to an inline display, so the picker is shown by display alone
+        pick.style.cssText = `
+            position: absolute;
+            inset: 0;
+            z-index: 5000;
+            background: rgb(14, 17, 20);
+            display: none;
+            flex-direction: column;
+            padding: calc(12px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));
+            font-family: 'Share Tech Mono', monospace;
+        `;
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px;';
+        const title = document.createElement('span');
+        title.textContent = 'SELECT PROCESS';
+        title.style.cssText = 'font-size:13px; letter-spacing:1.2px; color:#e6e8ea;';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = 'CLOSE';
+        close.style.cssText = `
+            background: none; border: 0; padding: 0; color: #58b6d8;
+            font-family: 'Share Tech Mono', monospace; font-size: 11px; letter-spacing: 1.2px;
+        `;
+        close.onclick = () => { pick.style.display = 'none'; };
+        head.append(title, close);
+        const search = document.createElement('input');
+        search.type = 'search';
+        search.placeholder = 'name or pid';
+        search.autocomplete = 'off';
+        search.style.cssText = `
+            width: 100%; box-sizing: border-box; margin-bottom: 8px;
+            background: rgba(5, 8, 12, 0.8); border: 1px solid rgba(160, 170, 190, 0.25);
+            border-radius: 3px; color: #c8ccd4; padding: 8px;
+            font-family: 'Share Tech Mono', monospace; font-size: 16px;
+        `;
+        const list = document.createElement('div');
+        list.className = 'dna-phone-pick-list';
+        list.style.cssText = 'flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;';
+        pick.append(head, search, list);
+        this.container.appendChild(pick);
+        this._phonePick = { pick, search, list, processes: [] };
+        search.addEventListener('input', () => this._fillPhonePicker(search.value));
+    }
+
+    async _openPhonePicker() {
+        const state = this._phonePick;
+        if (!state) return;
+        state.pick.style.display = 'flex';
+        state.search.value = '';
+        state.list.textContent = '';
+        let data = null;
+        try {
+            const r = await fetch('/api/processes-detailed');
+            data = r.ok ? await r.json() : null;
+        } catch (e) {
+            data = null;
+        }
+        const processes = ((data && data.processes) || []).filter(p => p.cmdline || p.memory_mb > 0);
+        processes.forEach(p => { p.label = this._processLabel(p); });
+        processes.sort((a, b) => (b.cpu_percent - a.cpu_percent) || (b.memory_mb - a.memory_mb) || (a.pid - b.pid));
+        state.processes = processes;
+        this._fillPhonePicker('');
+    }
+
+    _fillPhonePicker(term) {
+        const state = this._phonePick;
+        if (!state) return;
+        const q = String(term || '').trim().toLowerCase();
+        state.list.textContent = '';
+        const rows = state.processes.filter(p => !q || p.label.toLowerCase().includes(q) || String(p.pid).includes(q)).slice(0, 100);
+        rows.forEach(proc => {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'dna-phone-pick-row' + (this.selectedPid === proc.pid ? ' selected' : '');
+            const name = document.createElement('span');
+            name.textContent = proc.label;
+            const pid = document.createElement('span');
+            pid.textContent = proc.pid;
+            row.append(name, pid);
+            row.onclick = async () => {
+                if (this.selectedPid === proc.pid && !this.selectedLife) {
+                    state.pick.style.display = 'none';
+                    return;
+                }
+                this.selectedPid = proc.pid;
+                this.selectedLife = null;
+                this.timelineMode = true;
+                this.timeStart = null;
+                this.currentTimelineHeight = 0;
+                state.pick.style.display = 'none';
+                await this.renderTimeline();
+            };
+            state.list.appendChild(row);
+        });
     }
 
     mapEventToSubsystem(eventType) {
@@ -3568,13 +3810,19 @@ class KernelDNAVisualization {
                 node.style.transform = place;
                 entry.place = place;
             }
-            if (entry.align === 'start' && (moved || look)) {
+            if (entry.align === 'start' && (moved || look || this.phone)) {
                 panels = panels || [...this.container.querySelectorAll(this._LIFE_LABEL_PANELS)]
                     .map(n => n.getBoundingClientRect()).filter(r => r.width && r.height);
                 const room = this._labelRoom(panels, rect.left + x, rect.top + y);
                 if (entry.room !== room) {
                     node.style.maxWidth = room;
                     entry.room = room;
+                }
+                if (this.phone) {
+                    const span = node.firstElementChild;
+                    const tail = node.childNodes[1] ? node.childNodes[1].textContent : '';
+                    const fitted = this._phoneFit(node.dataset.full || (span && span.textContent) || '', tail, parseFloat(room));
+                    if (span && span.textContent !== fitted) span.textContent = fitted;
                 }
             }
         });
@@ -3863,10 +4111,44 @@ class KernelDNAVisualization {
                 transform: translate(-9999px, -9999px); display: flex;
             }
             .dna-life-label > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+            .dna-phone-pick-row {
+                display: flex; justify-content: space-between; gap: 12px; width: 100%;
+                background: none; border: 0; border-bottom: 1px solid rgba(160, 170, 190, 0.08);
+                padding: 10px 2px; color: #c8ccd4; text-align: left;
+                font-family: 'Share Tech Mono', monospace; font-size: 13px;
+            }
+            .dna-phone-pick-row span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #58b6d8; }
+            .dna-phone-pick-row span:last-child { color: #8A8F95; }
+            .dna-phone-pick-row.selected { background: rgba(88, 182, 216, 0.14); }
             .dna-process-list::-webkit-scrollbar { width: 5px; }
             .dna-process-list::-webkit-scrollbar-thumb { background: rgba(160, 170, 190, 0.3); border-radius: 3px; }
         `;
         document.head.appendChild(style);
+    }
+
+    // The timeline of a process of this name, of those with threads (a server's workers, not
+    // its master) the lowest pid; with none running, the whole kernel, or on a phone, which has
+    // no whole kernel, any process picked the same way. Every visitor opens on the same one: a
+    // process followed for many takes one of the sensor's four slots, not one each, and a
+    // worker's thread count changes as it serves.
+    async _openProcess(name) {
+        let data = null;
+        try {
+            const r = await fetch('/api/processes-detailed');
+            data = r.ok ? await r.json() : null;
+        } catch (e) {
+            data = null;
+        }
+        const live = ((data && data.processes) || []).filter(p => p.cmdline || p.memory_mb > 0);
+        const named = live.filter(p => this._processLabel(p) === name);
+        const proc = (named.length || !this.phone ? named : live)
+            .sort((a, b) => ((b.num_threads > 1) - (a.num_threads > 1)) || (a.pid - b.pid))[0];
+        if (!proc || !this.isActive || this.timelineMode) return;
+        this.timelineMode = true;
+        this.selectedPid = proc.pid;
+        this.selectedLife = null;
+        this.timeStart = null;
+        this.currentTimelineHeight = 0;
     }
 
     async addProcessSelector() {
@@ -4191,10 +4473,24 @@ class KernelDNAVisualization {
         this._startGenesPolling();
         this._renderGenesLegend();
 
-        const driftEl = this._ensureDriftIndicator();
-        const threatEl = this._ensureThreatFeed();
+        const { driftEl, threatEl } = this._ensureColumn(legendDiv);
         const seqEl = this._ensureSequencer();
         seqEl.style.display = '';
+        this._layoutLeftColumn();
+
+        await this.addProcessSelector();
+        if (gen !== this.renderGen) return;
+        this._syncKaryotype();
+        this._syncLineage();
+        const selectorEl = this.container.querySelector('.dna-process-selector');
+        this._applyStaggeredReveal([titleDiv, devLabel, legendDiv, driftEl, threatEl, seqEl, selectorEl]);
+    }
+
+    // ML MODEL and the threat feed stay up from one view to the next, and the left column is
+    // laid out against them, so a page opened straight on a process makes them too
+    _ensureColumn(legendDiv) {
+        const driftEl = this._ensureDriftIndicator();
+        const threatEl = this._ensureThreatFeed();
         if (this.columnObserver) this.columnObserver.disconnect();
         if (window.ResizeObserver) {
             this.columnObserver = new ResizeObserver(() => {
@@ -4204,14 +4500,7 @@ class KernelDNAVisualization {
             [this.container, legendDiv, driftEl, this.karyoPanel, this.lineagePanel, this.fpPanel, this.profilePanel]
                 .forEach(el => el && this.columnObserver.observe(el));
         }
-        this._layoutLeftColumn();
-
-        await this.addProcessSelector();
-        if (gen !== this.renderGen) return;
-        this._syncKaryotype();
-        this._syncLineage();
-        const selectorEl = this.container.querySelector('.dna-process-selector');
-        this._applyStaggeredReveal([titleDiv, devLabel, legendDiv, driftEl, threatEl, seqEl, selectorEl]);
+        return { driftEl, threatEl };
     }
 
     // The left column on one grid: panels as wide as SELECT PROCESS (262 + padding
@@ -6505,6 +6794,7 @@ class KernelDNAVisualization {
     // Shown while the timeline follows one process; each refresh of the timeline reads it again,
     // since a process may change its credentials, add a filter or exit
     _syncLineage() {
+        if (this.phone) return;
         const pid = this.isActive && this.timelineMode && this.selectedPid ? this.selectedPid : null;
         if (!pid) {
             if (this.lineagePanel) this.lineagePanel.style.display = 'none';
@@ -7866,14 +8156,14 @@ class KernelDNAVisualization {
 
     // The main view's helix starts behind the SEQUENCER and fades out below the title, so every
     // pair it holds is in the frame. The pitch stays 20/3, B-DNA's for its radius.
-    _HELIX = { y0: -6.2, height: 11.2, turns: 11.2 / (20 / 3) };
+    _HELIX = { y0: -6.2, height: 11.2, turns: 11.2 / (20 / 3), r: 2 };
 
     // the main view's strand in closed form, so the pairs sit exactly on the lines
     _genomePoint(t, isLeft, out) {
-        const { y0, height, turns } = this._HELIX;
+        const { y0, height, turns, r } = this._HELIX;
         const a = t * Math.PI * 2 * turns;
-        const x = 2 * Math.cos(a);
-        return out.set(isLeft ? -x : x, y0 + t * height, 2 * Math.sin(a));
+        const x = r * Math.cos(a);
+        return out.set(isLeft ? -x : x, y0 + t * height, r * Math.sin(a));
     }
 
     _addGenomePair(base) {
@@ -8620,11 +8910,12 @@ class KernelDNAVisualization {
         
         // Remove labels (but keep exit button)
         if (keepPanels) return;
-        const labels = this.container.querySelectorAll('.dna-title, .dna-timeline-subtitle, .dna-legend, .dna-dev-label, .dna-timeline-info, .dna-life-trace, .dna-process-selector, .dna-window-selector');
+        const labels = this.container.querySelectorAll('.dna-title, .dna-timeline-subtitle, .dna-legend, .dna-dev-label, .dna-timeline-info, .dna-life-trace, .dna-process-selector, .dna-window-selector, .dna-phone-note, .dna-phone-legend, .dna-phone-pick');
         labels.forEach(label => label.remove());
+        this._phonePick = null;
     }
 
-    async activate() {
+    async activate({ open = null } = {}) {
         debugLog('🧬 Activating Kernel DNA Visualization');
         debugLog('🔍 Container exists:', !!this.container);
         debugLog('🔍 Container element:', this.container);
@@ -8663,6 +8954,12 @@ class KernelDNAVisualization {
         }
         
         this._takeMoment();
+        if (open && !this.timelineMode) await this._openProcess(open);
+        // a phone has no whole kernel to fall back on
+        if (this.phone && !this.timelineMode) {
+            this.deactivate();
+            return false;
+        }
         // Initial render
         debugLog('🎯 Starting initial render...');
         try {
@@ -8860,6 +9157,41 @@ class KernelDNAVisualization {
         this.camera.aspect = width / height;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(width, height);
+        if (this.phone) this._phoneFrame();
+    }
+
+    // The strand from birth to now fitted between the lines above it and the note below, shrunk
+    // if it must be, and moved left of centre until the clock column meets the screen's edge.
+    // Labelled points keep a gap of px apart on the screen, whatever the strand's scale.
+    _phoneFrame() {
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+        const P = this._PHONE;
+        const c = this._LIFE_CAMERA;
+        const probe = new THREE.PerspectiveCamera(this.camera.fov, width / height, 0.1, 1000);
+        probe.position.set(c.x, c.y, c.z);
+        probe.lookAt(0, c.lookY, 0);
+        probe.updateMatrixWorld();
+        const screenY = y => (0.5 - new THREE.Vector3(0, y, 0).project(probe).y * 0.5) * height;
+        const { y0, height: span } = this._HELIX;
+        // the fading tip runs past now, and past the end of a finished life
+        const life = this.lifeData && this.lifeData.life;
+        const tip = life && life.end ? 1.2 : this._LIFE_TIP;
+        const top = screenY(y0 + span + tip);
+        const bottom = screenY(y0);
+        const info = this.container && this.container.querySelector('.dna-timeline-info');
+        const note = this.container && this.container.querySelector('.dna-phone-note');
+        const legend = this.container && this.container.querySelector('.dna-phone-legend');
+        const floor = legend || note;
+        const bandTop = (info ? info.getBoundingClientRect().bottom : P.infoH) + P.margin;
+        const bandBottom = (floor ? floor.getBoundingClientRect().top : height - P.noteH) - P.margin;
+        const zoom = Math.min(1, Math.max(0.4, (bandBottom - bandTop) / (bottom - top)));
+        const mid = height / 2 + ((top + bottom) / 2 - height / 2) * zoom;
+        const perUnit = zoom * height / (2 * Math.hypot(c.z, c.y - c.lookY) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
+        const axis = Math.min(width / 2, P.edge + P.stampW + this._LIFE_LABEL_X * perUnit);
+        this.phoneLabelGap = Math.max(this._LIFE_LABEL_GAP, P.gapPx / perUnit);
+        this.camera.zoom = zoom;
+        this.camera.setViewOffset(width, height, Math.round(width / 2 - axis), Math.round(mid - (bandTop + bandBottom) / 2), width, height);
     }
 
     onMouseMove(event) {
@@ -8950,10 +9282,11 @@ class KernelDNAVisualization {
                     this.hoveredNucleotide = targetObject;
                 }
                 
-                // Show tooltip
+                // Show tooltip, at 0 until its width is known: its width is what is left of
+                // the screen right of where it stands
                 this.tooltip.style.display = 'block';
-                this.tooltip.style.left = (event.clientX + 10) + 'px';
-                this.tooltip.style.top = (event.clientY - 10) + 'px';
+                this.tooltip.style.left = '0px';
+                this.tooltip.style.top = '0px';
                 
                 // Format tooltip content based on object type
                 let tooltipContent = '';
@@ -9064,6 +9397,10 @@ class KernelDNAVisualization {
                 }
                 
                 window.setSafeHtml(this.tooltip, tooltipContent);
+                const tipX = Math.min(event.clientX + 10, window.innerWidth - this.tooltip.offsetWidth - 8);
+                const tipY = Math.min(event.clientY - 10, window.innerHeight - this.tooltip.offsetHeight - 8);
+                this.tooltip.style.left = Math.max(8, tipX) + 'px';
+                this.tooltip.style.top = Math.max(8, tipY) + 'px';
             } else {
                 // Hide tooltip if no valid userData found
                 this.tooltip.style.display = 'none';
