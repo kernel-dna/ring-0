@@ -3585,7 +3585,7 @@ class KernelDNAVisualization {
                     <span style="font-size:11px; letter-spacing:1.4px; color:#58b6d8;"><span style="display:inline-block;width:5px;height:5px;border-radius:50%;background:#58b6d8;margin-right:6px;vertical-align:1px;"></span>LIVE</span>
                 </div>
                 <div style="height:1px; background:rgba(160,170,190,.22); margin:8px 0;"></div>
-                <div class="dna-phone-who" style="font-size:11px; line-height:15px; color:#8A8F95; cursor:pointer; pointer-events:auto; padding:10px 0 6px; margin:-4px 0 -6px;">${who}</div>
+                <div class="dna-phone-who"><span class="dna-phone-who-text">${who}</span></div>
             </div>
         `;
     }
@@ -4120,6 +4120,20 @@ class KernelDNAVisualization {
             .dna-phone-pick-row span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #58b6d8; }
             .dna-phone-pick-row span:last-child { color: #8A8F95; }
             .dna-phone-pick-row.selected { background: rgba(88, 182, 216, 0.14); }
+            .dna-phone-who {
+                display: flex; align-items: center; gap: 8px; box-sizing: border-box;
+                margin-top: 0; padding: 8px 10px;
+                border: 1px solid rgba(88, 182, 216, 0.45); border-radius: 3px;
+                background: rgba(5, 8, 12, 0.8); color: #8A8F95;
+                font-size: 11px; line-height: 15px; cursor: pointer; pointer-events: auto;
+            }
+            .dna-phone-who-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .dna-phone-who::after {
+                content: ''; flex: none; width: 0; height: 0;
+                border-left: 4px solid transparent; border-right: 4px solid transparent;
+                border-top: 5px solid #58b6d8;
+            }
+            .dna-phone-who:active { background: rgba(88, 182, 216, 0.14); }
             .dna-process-list::-webkit-scrollbar { width: 5px; }
             .dna-process-list::-webkit-scrollbar-thumb { background: rgba(160, 170, 190, 0.3); border-radius: 3px; }
         `;
